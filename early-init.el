@@ -33,6 +33,12 @@
       (< (car (memory-info)) (* 2 1024 1024)))) ; memory-info is in KiB
   "Non-nil on a low-memory machine: heavy packages are left out.")
 
+;; On a light machine (an Atom) native compilation of every package in the
+;; background takes the CPU for a long time after each install or upgrade;
+;; byte-compiled code is fast enough for writing.
+(when my/lite-p
+  (setq native-comp-jit-compilation nil))
+
 ;; Startup speed: no garbage collection and no file handlers while loading the
 ;; configuration. Both are restored once, here, when startup finishes.
 (defvar my/default-file-name-handler-alist file-name-handler-alist)
