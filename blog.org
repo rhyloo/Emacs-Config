@@ -2045,6 +2045,37 @@ LLM local con Ollama. Se carga la primera vez que se usa un comando =ellama-*=, 
     (ellama-setup-agentic-coding)))
 #+end_src
 
+** EXWM: Emacs como gestor de ventanas
+Solo cuando la sesión X la arranca =~/.xinitrc= con =EMACS_EXWM=1= (en juntx, al entrar en tty1). En cualquier otro escritorio no se instala ni se carga.
+
+- =s-0= ... =s-9=: ir al escritorio N (lo crea si no existe).
+- =s-&=: lanzar un programa.
+- =s-r=: reiniciar EXWM si una ventana se queda rara.
+- =s-w=: elegir escritorio.
+#+begin_src emacs-lisp
+(when (getenv "EMACS_EXWM")
+  (use-package exwm
+    :ensure t
+    :demand t
+    :config
+    (setq exwm-workspace-number 2)
+    ;; X windows get the program's name as buffer name, not "*EXWM*<2>".
+    (add-hook 'exwm-update-class-hook
+              (lambda () (exwm-workspace-rename-buffer exwm-class-name)))
+    (setq exwm-input-global-keys
+          `(([?\s-r] . exwm-reset)
+            ([?\s-w] . exwm-workspace-switch)
+            ([?\s-&] . (lambda (cmd)
+                         (interactive (list (read-shell-command "$ ")))
+                         (start-process-shell-command cmd nil cmd)))
+            ,@(mapcar (lambda (i)
+                        `(,(kbd (format "s-%d" i)) .
+                          (lambda () (interactive) (exwm-workspace-switch-create ,i))))
+                      (number-sequence 0 9))))
+    ;; `exwm-wm-mode' replaced `exwm-enable' in EXWM 0.33.
+    (if (fboundp 'exwm-wm-mode) (exwm-wm-mode 1) (exwm-enable))))
+#+end_src
+
 ** Recolección de basura: gcmh
 Recolecta cuando Emacs está ocioso y deja el umbral alto mientras trabajas.
 #+begin_src emacs-lisp
