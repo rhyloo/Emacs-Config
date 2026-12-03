@@ -2075,6 +2075,13 @@ Solo cuando la sesión X la arranca =~/.xinitrc= con =EMACS_EXWM=1= (en juntx, a
     ;; `exwm-wm-mode' replaced `exwm-enable' in EXWM 0.33.
     (if (fboundp 'exwm-wm-mode) (exwm-wm-mode 1) (exwm-enable))))
 #+end_src
+*** Servidor para abrir ficheros al instante
+En una máquina ligera el Emacs que ya está abierto (el de EXWM o un demonio) atiende a =emacsclient=: abrir un fichero desde la consola (alias =e= en juntx) tarda milisegundos en vez de arrancar otro Emacs.
+#+begin_src emacs-lisp
+(when my/lite-p
+  (require 'server)
+  (unless (or (daemonp) (server-running-p)) (server-start))) ; a daemon starts its own
+#+end_src
 
 ** Recolección de basura: gcmh
 Recolecta cuando Emacs está ocioso y deja el umbral alto mientras trabajas.
