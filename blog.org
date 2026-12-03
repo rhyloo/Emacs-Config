@@ -661,6 +661,11 @@ de modo va en azul y las demás ventanas se apagan (=auto-dim-other-buffers=).
                        (display-line-numbers-mode -1)
                        (when (display-graphic-p) (org-indent-mode 1))))
          (org-mode . (lambda () (add-hook 'after-save-hook #'efs/org-babel-tangle-config))))
+  :init
+  ;; On a slow machine loading Org takes ~3 s: do it while Emacs is idle
+  ;; after startup, so the first .org file opens as fast as the rest.
+  (when my/lite-p
+    (run-with-idle-timer 2 nil (lambda () (require 'org))))
   :config
   ;; Org main (10.0-pre, Dec 2026) moved `org-archive-tag' to org-archive.el,
   ;; but org-font-lock still uses it without loading that file: every .org
