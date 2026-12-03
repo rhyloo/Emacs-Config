@@ -236,12 +236,12 @@ Here is configurations without package needed.
   (set-fringe-mode 3)                                   ;; Give some breathing room (borders)
   (add-to-list 'default-frame-alist '(fullscreen . maximized))
   (let ((preferidas '("JetBrains Mono" "Iosevka" "Cascadia Code"
-                      "Fira Code" "DejaVu Sans Mono" "Menlo")))
+                      "Fira Code" "IBM Plex Mono" "DejaVu Sans Mono" "Menlo")))
     (catch 'done
       (dolist (f preferidas)
         (when (member f (font-family-list))
           ;; Netbook (my/lite-p): 10" 1024x600 screen, smaller text.
-          (set-face-attribute 'default nil :font f :height (if my/lite-p 95 120))
+          (set-face-attribute 'default nil :font f :height (if my/lite-p 90 120))
           (throw 'done f)))))
   (setq-default line-spacing nil))
 
@@ -1279,7 +1279,12 @@ Edición de Markdown con vista previa en el navegador que se actualiza mientras 
 #+begin_src emacs-lisp
 (use-package olivetti
   :ensure t
-  :hook (markdown-mode . olivetti-mode)
+  ;; On the netbook, Org (the blog) is centred too: ~140 columns fit, prose
+  ;; reads better at 100.
+  :hook ((markdown-mode . olivetti-mode)
+         (org-mode . (lambda () (when my/lite-p
+                                  (setq-local olivetti-body-width 100)
+                                  (olivetti-mode 1)))))
   :custom
   (olivetti-body-width 130))
 
