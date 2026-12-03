@@ -25,9 +25,9 @@ cat > "$work/probe.el" <<EOF
                               (fboundp 'forge-dispatch) (fboundp 'org-mode)
                               (fboundp 'olivetti-mode) (fboundp 'magit-status)
                               (bound-and-true-p gcmh-high-cons-threshold)
-                              ;; Opening a .org file must work (Org 10.0-pre broke it).
+                              ;; Opening and killing a .org file must work (an Org snapshot broke both).
                               (condition-case err
-                                  (with-current-buffer (find-file-noselect "$work/p.org") major-mode)
+                                  (let* ((b (find-file-noselect "$work/p.org")) (m (buffer-local-value (quote major-mode) b))) (kill-buffer b) m)
                                 (error err)))))
             (kill-emacs 0))))
 EOF

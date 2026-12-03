@@ -654,7 +654,11 @@ de modo va en azul y las demás ventanas se apagan (=auto-dim-other-buffers=).
                 '(:ref "release_9.8.12")))))
 
 (use-package org
-  :ensure t
+  ;; Pinned: Org's main branch is a development snapshot. The 2026-11-21 one
+  ;; split org.el and left dangling references (opening a .org failed with
+  ;; void org-archive-tag, killing its buffer with void
+  ;; org-check-running-clock). This commit works; move it on purpose.
+  :ensure (:ref "38e0eaeec4b1b3482be1afbf77373457bacd93f2")
   :mode ("\\.org\\'" . org-mode)
   :bind (("C-c a" . org-agenda))
   :hook ((org-mode . (lambda () 
@@ -667,10 +671,6 @@ de modo va en azul y las demás ventanas se apagan (=auto-dim-other-buffers=).
   (when my/lite-p
     (run-with-idle-timer 2 nil (lambda () (require 'org))))
   :config
-  ;; Org main (10.0-pre, Dec 2026) moved `org-archive-tag' to org-archive.el,
-  ;; but org-font-lock still uses it without loading that file: every .org
-  ;; file failed to open with (void-variable org-archive-tag).
-  (require 'org-archive)
   ;; --- General Org Settings ---
   (setq org-startup-folded t
         org-adapt-indentation t
