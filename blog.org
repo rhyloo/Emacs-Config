@@ -2046,42 +2046,54 @@ LLM local con Ollama. Se carga la primera vez que se usa un comando =ellama-*=, 
     (ellama-setup-agentic-coding)))
 #+end_src
 
-** EXWM: Emacs como gestor de ventanas
-Solo cuando la sesión X la arranca =~/.xinitrc= con =EMACS_EXWM=1= (en juntx, al entrar en tty1). En cualquier otro escritorio no se instala ni se carga.
-
-- =s-0= ... =s-9=: ir al escritorio N (lo crea si no existe).
-- =s-d=: lanzar un programa.
-- =s-r=: reiniciar EXWM si una ventana se queda rara.
-- =s-w=: elegir escritorio.
-#+begin_src emacs-lisp
-(when (getenv "EMACS_EXWM")
-  (use-package exwm
-    :ensure t
-    :demand t
-    :config
-    (setq exwm-workspace-number 2)
-    ;; X windows get the program's name as buffer name, not "*EXWM*<2>".
-    (add-hook 'exwm-update-class-hook
-              (lambda () (exwm-workspace-rename-buffer exwm-class-name)))
-    (setq exwm-input-global-keys
-          `(([?\s-r] . exwm-reset)
-            ([?\s-w] . exwm-workspace-switch)
-            ([?\s-d] . (lambda (cmd)
-                         (interactive (list (read-shell-command "$ ")))
-                         (start-process-shell-command cmd nil cmd)))
-            ,@(mapcar (lambda (i)
-                        `(,(kbd (format "s-%d" i)) .
-                          (lambda () (interactive) (exwm-workspace-switch-create ,i))))
-                      (number-sequence 0 9))))
-    ;; `exwm-wm-mode' replaced `exwm-enable' in EXWM 0.33.
-    (if (fboundp 'exwm-wm-mode) (exwm-wm-mode 1) (exwm-enable))))
-#+end_src
-*** Servidor para abrir ficheros al instante
-En una máquina ligera el Emacs que ya está abierto (el de EXWM o un demonio) atiende a =emacsclient=: abrir un fichero desde la consola (alias =e= en juntx) tarda milisegundos en vez de arrancar otro Emacs.
+** Servidor para abrir ficheros al instante
+En una máquina ligera el Emacs que ya está abierto (el de la sesión gráfica o un demonio) atiende a =emacsclient=: abrir un fichero desde la consola (alias =e= en juntx) tarda milisegundos en vez de arrancar otro Emacs.
 #+begin_src emacs-lisp
 (when my/lite-p
   (require 'server)
   (unless (or (daemonp) (server-running-p)) (server-start))) ; a daemon starts its own
+#+end_src
+
+** Web: editar rhyloo.com en local
+El repo de la web está clonado en =~/web/= (en juntx, con una deploy key). Se edita en local, sin esperas de SSH, y se sube a GitHub; el servidor hace =git pull= cada 30 min y publica cada 20.
+
+- =C-c w o=: traer lo último (películas y música las actualiza el servidor cada noche) y abrir la carpeta.
+- =C-c w s=: guardar, hacer commit de tus cambios y subirlos.
+
+Los ficheros que escribe el servidor (=movies.org=, =music.org= y sus =scripts/*_data.json=) nunca se suben desde aquí: si chocaran con los del servidor, su copia automática (=backup.sh=) se pararía.
+#+name: web-sync
+#+begin_src emacs-lisp
+(defvar my/web-dir "~/web/"
+  "Local clone of website-rhyloo.com.")
+
+(defconst my/web-server-files
+  '(":!movies.org" ":!music.org" ":!scripts/movies_data.json" ":!scripts/music_data.json")
+  "Pathspecs for files the server rewrites every night: never committed here.")
+
+(defun my/web--run (command)
+  "Run shell COMMAND in `my/web-dir', showing its output."
+  (unless (file-directory-p my/web-dir)
+    (user-error "No existe %s: clona antes la web" my/web-dir))
+  (let ((default-directory my/web-dir))
+    (compile command)))
+
+(defun my/web-open ()
+  "Pull the website repo and open it in dired."
+  (interactive)
+  (my/web--run "git pull --rebase --autostash")
+  (dired my/web-dir))
+
+(defun my/web-push ()
+  "Save, commit your changes to the website repo and push them."
+  (interactive)
+  (save-some-buffers t)
+  (my/web--run
+   (format "git add -A -- . %s && (git diff --cached --quiet || git commit -m %s) && git pull --rebase --autostash && git push"
+           (mapconcat #'shell-quote-argument my/web-server-files " ")
+           (shell-quote-argument (format-time-string "Blog: %Y-%m-%d %H:%M")))))
+
+(global-set-key (kbd "C-c w o") #'my/web-open)
+(global-set-key (kbd "C-c w s") #'my/web-push)
 #+end_src
 
 ** Recolección de basura: gcmh
