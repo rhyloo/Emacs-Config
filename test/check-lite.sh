@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Smoke test for light mode (my/lite-p, early-init.el): start the configuration
+# with EMACS_LITE=1 in a hidden terminal (tmux) and check that the heavy
+# packages are left out while the writing ones still load.
+# Usage: test/check-lite.sh
+set -euo pipefail
+config_dir="$(cd "$(dirname "$0")/.." && pwd)"
+work="$(mktemp -d)"
+trap 'tmux kill-session -t check-lite 2>/dev/null || true; rm -rf "$work"' EXIT
+cat > "$work/probe.el" <<EOF
+(require 'cl-lib)
+;; Same wait as check-config.el: until every Elpaca order is done.
+(run-with-timer 1 0.5
+          (lambda ()
+           (when (cl-every (lambda (c)
+                             (let ((e (if (consp c) (cdr c) c)))
+                               (memq (if (fboundp 'elpaca--status) (elpaca--status e) (elpaca<-status e))
+                                     '(finished failed))))
+                           (elpaca--queued))
+            (with-temp-file "$work/report.txt"
+              (insert (format "lite=%s lsp=%s claude=%s ellama=%s preview=%s forge=%s org=%s olivetti=%s magit=%s gcmh-high=%s"
+                              my/lite-p (fboundp 'lsp) (fboundp 'claude-code-ide-menu)
+                              (fboundp 'ellama-chat) (and (locate-library "markdown-preview-mode") t)  ; markdown-mode's :bind leaves an autoload stub
+                              (fboundp 'forge-dispatch) (fboundp 'org-mode)
+                              (fboundp 'olivetti-mode) (fboundp 'magit-status)
+                              (bound-and-true-p gcmh-high-cons-threshold))))
+            (kill-emacs 0))))
+EOF
+tmux new-session -d -s check-lite -x 200 -y 50 \
+  "EMACS_LITE=1 ${EMACS:-emacs} -nw --init-directory $config_dir -l $work/probe.el"
+for _ in $(seq 1 300); do [ -f "$work/report.txt" ] && break; sleep 1; done
+[ -f "$work/report.txt" ] || { echo "FAIL: no report after 300 s"; exit 1; }
+cat "$work/report.txt"; echo
+grep -q "^lite=t lsp=nil claude=nil ellama=nil preview=nil forge=nil org=t olivetti=t magit=t gcmh-high=16777216$" "$work/report.txt" \
+  || { echo "FAIL"; exit 1; }
+echo "OK"

@@ -23,6 +23,16 @@
 ;;; Code:
 (setq package-enable-at-startup nil) ;; Disable package.el in favor of elpaca.el
 
+;; Light machine (under 2 GB of RAM, e.g. the juntx netbook): the configuration
+;; skips heavy packages (LSP, Claude, previews...) so they are not even
+;; installed. EMACS_LITE=1 forces it on, EMACS_LITE=0 forces it off.
+(defvar my/lite-p
+  (let ((env (getenv "EMACS_LITE")))
+    (if env
+        (equal env "1")
+      (< (car (memory-info)) (* 2 1024 1024)))) ; memory-info is in KiB
+  "Non-nil on a low-memory machine: heavy packages are left out.")
+
 ;; Startup speed: no garbage collection and no file handlers while loading the
 ;; configuration. Both are restored once, here, when startup finishes.
 (defvar my/default-file-name-handler-alist file-name-handler-alist)

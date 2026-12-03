@@ -920,9 +920,12 @@ Magit is a complete text-based user interface to Git.
   (setq-local company-idle-delay 0.2))
 (add-hook 'org-mode-hook #'my/org-mode-company-setup)
 
-(use-package flycheck
-  :ensure t
-  :hook (prog-mode . flycheck-mode))
+;; my/lite-p (early-init.el): on a low-memory machine leave out the heavy
+;; packages. `unless' and not `:if', because elpaca installs before `:if' runs.
+(unless my/lite-p
+  (use-package flycheck
+    :ensure t
+    :hook (prog-mode . flycheck-mode)))
 
 ;; -----------------------------------------------------------------------------
 ;; MODOS DE LENGUAJE (Carga diferida automática para velocidad)
@@ -946,8 +949,9 @@ Magit is a complete text-based user interface to Git.
            "*bear*"
            "bear" "--" "make" "clean" "all"))))))
 
-(add-hook 'c-mode-hook   #'my/c-cpp-auto-bear)
-(add-hook 'c++-mode-hook #'my/c-cpp-auto-bear)
+(unless my/lite-p                       ; only useful with LSP
+  (add-hook 'c-mode-hook   #'my/c-cpp-auto-bear)
+  (add-hook 'c++-mode-hook #'my/c-cpp-auto-bear))
 
 (setq lsp-clients-clangd-args
       '("--query-driver=/usr/bin/g++,/usr/bin/gcc,/usr/bin/clang++,/usr/bin/clang"
@@ -1010,32 +1014,33 @@ Magit is a complete text-based user interface to Git.
   "Asegurar que company usa capf (LSP) en buffers LSP."
   (setq-local company-backends '(company-capf)))
 
-(use-package lsp-mode
-  :ensure t
-  :hook ((c-mode . lsp)
-         (c++-mode . lsp)
-         (python-mode . lsp)
-         (sh-mode . lsp)
-         (lsp-completion-mode . my/lsp-mode-setup-completion))
+(unless my/lite-p
+  (use-package lsp-mode
+    :ensure t
+    :hook ((c-mode . lsp)
+           (c++-mode . lsp)
+           (python-mode . lsp)
+           (sh-mode . lsp)
+           (lsp-completion-mode . my/lsp-mode-setup-completion))
 
-  :config
-  (setq lsp-enable-snippet t
-        lsp-keymap-prefix "C-c l")
-  (setq lsp-enable-indentation nil)
-  (setq lsp-enable-on-type-formatting nil))
+    :config
+    (setq lsp-enable-snippet t
+          lsp-keymap-prefix "C-c l")
+    (setq lsp-enable-indentation nil)
+    (setq lsp-enable-on-type-formatting nil))
 
-(use-package lsp-ui
-  :ensure t
-  :commands lsp-ui-mode)
+  (use-package lsp-ui
+    :ensure t
+    :commands lsp-ui-mode)
 
-(use-package robot-mode
-  :load-path "~/.cache/emacs/packages"
-  :mode "\\.robot\\'"
-  :hook (robot-mode . lsp) ; <--- Esto activa el soporte LSP al abrir el archivo
-  ;; :config
-  ;; Opcional: configurar el servidor si no lo encuentra en el PATH
-  ;; (setq lsp-robot-python-executable "python3")
-  )
+  (use-package robot-mode
+    :load-path "~/.cache/emacs/packages"
+    :mode "\\.robot\\'"
+    :hook (robot-mode . lsp) ; <--- Esto activa el soporte LSP al abrir el archivo
+    ;; :config
+    ;; Opcional: configurar el servidor si no lo encuentra en el PATH
+    ;; (setq lsp-robot-python-executable "python3")
+    ))
 #+end_src
 * Testing Claude
 #+begin_src emacs-lisp
@@ -1150,30 +1155,32 @@ Magit is a complete text-based user interface to Git.
       '((swiper . ivy--regex-quote)
         (t . ivy--regex-plus)))
 
-(use-package org-preview-html
-  :ensure (:repo "jakebox/org-preview-html"
-           :fetcher github
-           :files ("org-preview-html.el"))
-  :after org
-  :config
-  (setq org-preview-html-viewer 'browser
-        org-preview-html-refresh-configuration 'save))
+(unless my/lite-p
+  (use-package org-preview-html
+    :ensure (:repo "jakebox/org-preview-html"
+             :fetcher github
+             :files ("org-preview-html.el"))
+    :after org
+    :config
+    (setq org-preview-html-viewer 'browser
+          org-preview-html-refresh-configuration 'save)))
 #+end_src
 ** Forge
 Forge integra GitLab/GitHub con Magit: crear y revisar merge requests e issues sin salir de Emacs.
 #+begin_src emacs-lisp
-(use-package forge
-  :ensure t
-  :after magit
-  :config
-  ;; Para GitLab self-hosted, descomenta y ajusta el dominio.
-  ;; Con gitlab.com no hace falta.
-  ;; (add-to-list 'forge-alist
-  ;;              '("gitlab.example.com"
-  ;;                "gitlab.example.com/api/v4"
-  ;;                "gitlab.example.com"
-  ;;                forge-gitlab-repository))
-  )
+(unless my/lite-p
+  (use-package forge
+    :ensure t
+    :after magit
+    :config
+    ;; Para GitLab self-hosted, descomenta y ajusta el dominio.
+    ;; Con gitlab.com no hace falta.
+    ;; (add-to-list 'forge-alist
+    ;;              '("gitlab.example.com"
+    ;;                "gitlab.example.com/api/v4"
+    ;;                "gitlab.example.com"
+    ;;                forge-gitlab-repository))
+    ))
 
 ;; Silenciar warnings de compilación nativa (docstrings largos de terceros)
 (setq native-comp-async-report-warnings-errors 'silent)
@@ -1182,9 +1189,10 @@ Forge integra GitLab/GitHub con Magit: crear y revisar merge requests e issues s
 #+end_src
 ** Atomic-Chrome
 #+begin_src emacs-lisp
-(use-package atomic-chrome
-  :ensure t
-  :defer t)
+(unless my/lite-p
+  (use-package atomic-chrome
+    :ensure t
+    :defer t))
 #+end_src
 ** Markdown
 Edición de Markdown con vista previa en el navegador que se actualiza mientras escribes (como la de VSCode). Los bloques =```mermaid= se dibujan como diagramas.
@@ -1215,37 +1223,38 @@ Edición de Markdown con vista previa en el navegador que se actualiza mientras 
    mermaid.run({querySelector: '.mermaid', suppressErrors: true});"
   "Turn ```mermaid code blocks into diagrams in the Markdown preview page.")
 
-(use-package markdown-preview-mode
-  :ensure t
-  :commands (markdown-preview-mode)
-  :config
-  (setq markdown-preview-delay-time 0.5
-        ;; Absolute path: keep the generated page out of the project directory.
-        markdown-preview-file-name
-        (expand-file-name "markdown-preview.html" temporary-file-directory)
-        markdown-preview-stylesheets
-        '("https://cdn.jsdelivr.net/npm/github-markdown-css@5.8.1/github-markdown-dark.min.css")
-        markdown-preview-javascript
-        '("https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js")
-        markdown-preview-script-oninit
-        "mermaid.initialize({startOnLoad: false, theme: 'dark'});"
-        markdown-preview-script-onupdate my/mermaid-render-js)
-  ;; Closing or reloading the preview page leaves a dead connection behind;
-  ;; sending to it fails on every update (and the package's own error report
-  ;; breaks on any % in the page, hence "Not enough arguments for format
-  ;; string").  Drop dead connections first and skip when no page is open.
-  (advice-add 'markdown-preview--send-preview :around
-              (lambda (send uuid)
-                (markdown-preview--drop-closed-clients)
-                (when (gethash uuid markdown-preview--remote-clients)
-                  (funcall send uuid))))
-  ;; With an xwidgets build, show the preview inside Emacs, in a window to the
-  ;; right, and keep the cursor in the Markdown buffer. Otherwise, the browser.
-  (when (featurep 'xwidget-internal)
-    (advice-add 'markdown-preview--open-browser-preview :around
-                (lambda (open-preview)
-                  (let ((browse-url-browser-function #'my/markdown-preview-in-emacs))
-                    (funcall open-preview))))))
+(unless my/lite-p
+  (use-package markdown-preview-mode
+    :ensure t
+    :commands (markdown-preview-mode)
+    :config
+    (setq markdown-preview-delay-time 0.5
+          ;; Absolute path: keep the generated page out of the project directory.
+          markdown-preview-file-name
+          (expand-file-name "markdown-preview.html" temporary-file-directory)
+          markdown-preview-stylesheets
+          '("https://cdn.jsdelivr.net/npm/github-markdown-css@5.8.1/github-markdown-dark.min.css")
+          markdown-preview-javascript
+          '("https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js")
+          markdown-preview-script-oninit
+          "mermaid.initialize({startOnLoad: false, theme: 'dark'});"
+          markdown-preview-script-onupdate my/mermaid-render-js)
+    ;; Closing or reloading the preview page leaves a dead connection behind;
+    ;; sending to it fails on every update (and the package's own error report
+    ;; breaks on any % in the page, hence "Not enough arguments for format
+    ;; string").  Drop dead connections first and skip when no page is open.
+    (advice-add 'markdown-preview--send-preview :around
+                (lambda (send uuid)
+                  (markdown-preview--drop-closed-clients)
+                  (when (gethash uuid markdown-preview--remote-clients)
+                    (funcall send uuid))))
+    ;; With an xwidgets build, show the preview inside Emacs, in a window to the
+    ;; right, and keep the cursor in the Markdown buffer. Otherwise, the browser.
+    (when (featurep 'xwidget-internal)
+      (advice-add 'markdown-preview--open-browser-preview :around
+                  (lambda (open-preview)
+                    (let ((browse-url-browser-function #'my/markdown-preview-in-emacs))
+                      (funcall open-preview)))))))
 
 (defun my/markdown-preview-in-emacs (url &rest _)
   "Open URL with xwidget-webkit in a window to the right of the current one."
@@ -1985,53 +1994,55 @@ Claude Code dentro de Emacs, en una ventana a la derecha. Sabe qué fichero y qu
 - =C-c C-'=: menú de Claude (abrir, continuar, enviar la selección...).
 - El terminal es =ghostel= (motor de Ghostty): es el que mejor pinta la interfaz de Claude. La primera vez descarga su módulo nativo precompilado.
 #+begin_src emacs-lisp
-(use-package ghostel
-  :ensure t
-  :commands (ghostel)
-  :init
-  ;; Outside the package tree, so a package rebuild never pulls the module
-  ;; out from under a running Emacs.
-  (setq ghostel-module-directory (no-littering-expand-var-file-name "ghostel/")
-        ghostel-module-auto-install 'download))
+(unless my/lite-p
+  (use-package ghostel
+    :ensure t
+    :commands (ghostel)
+    :init
+    ;; Outside the package tree, so a package rebuild never pulls the module
+    ;; out from under a running Emacs.
+    (setq ghostel-module-directory (no-littering-expand-var-file-name "ghostel/")
+          ghostel-module-auto-install 'download))
 
-(use-package claude-code-ide
-  :ensure (:host github :repo "manzaltu/claude-code-ide.el")
-  :bind ("C-c C-'" . claude-code-ide-menu)
-  :custom
-  (claude-code-ide-terminal-backend 'ghostel)
-  (claude-code-ide-window-side 'right)
-  (claude-code-ide-window-width 90)
-  :config
-  ;; Let Claude use Emacs itself: xref, imenu, project files, diagnostics.
-  (claude-code-ide-emacs-tools-setup)
-  ;; Two upstream bugs in its MCP tools server, seen as "Method not found"
-  ;; and "peculiar error" in *Messages*:
-  ;; - It advertises the logging capability, so Claude calls logging/setLevel,
-  ;;   which it does not implement.  Answer it with an empty result.
-  ;; - `json-rpc-error' is never declared, so the error it signals for any
-  ;;   other unknown method escapes every handler and Claude gets no reply.
-  ;;   Declared as an `error', the server's generic handler answers it.
-  (define-error 'json-rpc-error "JSON-RPC error")
-  (advice-add 'claude-code-ide-mcp-http-server--dispatch :around
-              (lambda (dispatch method params)
-                (if (equal method "logging/setLevel")
-                    (make-hash-table)
-                  (funcall dispatch method params)))))
+  (use-package claude-code-ide
+    :ensure (:host github :repo "manzaltu/claude-code-ide.el")
+    :bind ("C-c C-'" . claude-code-ide-menu)
+    :custom
+    (claude-code-ide-terminal-backend 'ghostel)
+    (claude-code-ide-window-side 'right)
+    (claude-code-ide-window-width 90)
+    :config
+    ;; Let Claude use Emacs itself: xref, imenu, project files, diagnostics.
+    (claude-code-ide-emacs-tools-setup)
+    ;; Two upstream bugs in its MCP tools server, seen as "Method not found"
+    ;; and "peculiar error" in *Messages*:
+    ;; - It advertises the logging capability, so Claude calls logging/setLevel,
+    ;;   which it does not implement.  Answer it with an empty result.
+    ;; - `json-rpc-error' is never declared, so the error it signals for any
+    ;;   other unknown method escapes every handler and Claude gets no reply.
+    ;;   Declared as an `error', the server's generic handler answers it.
+    (define-error 'json-rpc-error "JSON-RPC error")
+    (advice-add 'claude-code-ide-mcp-http-server--dispatch :around
+                (lambda (dispatch method params)
+                  (if (equal method "logging/setLevel")
+                      (make-hash-table)
+                    (funcall dispatch method params))))))
 #+end_src
 ** Ellama
 LLM local con Ollama. Se carga la primera vez que se usa un comando =ellama-*=, no al arrancar.
 #+begin_src emacs-lisp
-(use-package ellama
-  :ensure t
-  :commands (ellama-chat ellama-ask-about ellama-code-review ellama-transient-main-menu)
-  :config
-  (require 'llm-ollama)
-  (setopt ellama-provider
-          (make-llm-ollama
-           :chat-model "deepseek-r1:14b"
-           :default-chat-non-standard-params
-           '(("num_ctx" . 8192))))
-  (ellama-setup-agentic-coding))
+(unless my/lite-p
+  (use-package ellama
+    :ensure t
+    :commands (ellama-chat ellama-ask-about ellama-code-review ellama-transient-main-menu)
+    :config
+    (require 'llm-ollama)
+    (setopt ellama-provider
+            (make-llm-ollama
+             :chat-model "deepseek-r1:14b"
+             :default-chat-non-standard-params
+             '(("num_ctx" . 8192))))
+    (ellama-setup-agentic-coding)))
 #+end_src
 
 ** Recolección de basura: gcmh
@@ -2040,5 +2051,8 @@ Recolecta cuando Emacs está ocioso y deja el umbral alto mientras trabajas.
 (use-package gcmh
   :ensure t
   :demand t
-  :config (gcmh-mode 1))
+  :config
+  ;; gcmh's default ceiling is 1 GB: all of juntx's RAM. Keep it low there.
+  (when my/lite-p (setq gcmh-high-cons-threshold (* 16 1024 1024)))
+  (gcmh-mode 1))
 #+end_src
