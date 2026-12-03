@@ -1098,7 +1098,7 @@ Magit is a complete text-based user interface to Git.
 
 ;; which-key: muestra las teclas disponibles tras un prefijo
 (use-package which-key
-  :ensure t
+  :ensure nil                           ; built into Emacs 30+
   :demand t
   :config
   (setq which-key-idle-delay 1.5)
