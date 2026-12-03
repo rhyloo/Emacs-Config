@@ -7,6 +7,7 @@ set -euo pipefail
 config_dir="$(cd "$(dirname "$0")/.." && pwd)"
 work="$(mktemp -d)"
 trap 'tmux kill-session -t check-lite 2>/dev/null || true; rm -rf "$work"' EXIT
+printf '* prueba\n' > "$work/p.org"
 cat > "$work/probe.el" <<EOF
 (require 'cl-lib)
 ;; Same wait as check-config.el: until every Elpaca order is done.
@@ -18,12 +19,16 @@ cat > "$work/probe.el" <<EOF
                                      '(finished failed))))
                            (elpaca--queued))
             (with-temp-file "$work/report.txt"
-              (insert (format "lite=%s lsp=%s claude=%s ellama=%s preview=%s forge=%s org=%s olivetti=%s magit=%s gcmh-high=%s"
+              (insert (format "lite=%s lsp=%s claude=%s ellama=%s preview=%s forge=%s org=%s olivetti=%s magit=%s gcmh-high=%s org-open=%s"
                               my/lite-p (fboundp 'lsp) (fboundp 'claude-code-ide-menu)
                               (fboundp 'ellama-chat) (and (locate-library "markdown-preview-mode") t)  ; markdown-mode's :bind leaves an autoload stub
                               (fboundp 'forge-dispatch) (fboundp 'org-mode)
                               (fboundp 'olivetti-mode) (fboundp 'magit-status)
-                              (bound-and-true-p gcmh-high-cons-threshold))))
+                              (bound-and-true-p gcmh-high-cons-threshold)
+                              ;; Opening a .org file must work (Org 10.0-pre broke it).
+                              (condition-case err
+                                  (with-current-buffer (find-file-noselect "$work/p.org") major-mode)
+                                (error err)))))
             (kill-emacs 0))))
 EOF
 tmux new-session -d -s check-lite -x 200 -y 50 \
@@ -31,6 +36,6 @@ tmux new-session -d -s check-lite -x 200 -y 50 \
 for _ in $(seq 1 300); do [ -f "$work/report.txt" ] && break; sleep 1; done
 [ -f "$work/report.txt" ] || { echo "FAIL: no report after 300 s"; exit 1; }
 cat "$work/report.txt"; echo
-grep -q "^lite=t lsp=nil claude=nil ellama=nil preview=nil forge=nil org=t olivetti=t magit=t gcmh-high=16777216$" "$work/report.txt" \
+grep -q "^lite=t lsp=nil claude=nil ellama=nil preview=nil forge=nil org=t olivetti=t magit=t gcmh-high=16777216 org-open=org-mode$" "$work/report.txt" \
   || { echo "FAIL"; exit 1; }
 echo "OK"

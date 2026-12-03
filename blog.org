@@ -662,6 +662,10 @@ de modo va en azul y las demás ventanas se apagan (=auto-dim-other-buffers=).
                        (when (display-graphic-p) (org-indent-mode 1))))
          (org-mode . (lambda () (add-hook 'after-save-hook #'efs/org-babel-tangle-config))))
   :config
+  ;; Org main (10.0-pre, Dec 2026) moved `org-archive-tag' to org-archive.el,
+  ;; but org-font-lock still uses it without loading that file: every .org
+  ;; file failed to open with (void-variable org-archive-tag).
+  (require 'org-archive)
   ;; --- General Org Settings ---
   (setq org-startup-folded t
         org-adapt-indentation t
