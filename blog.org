@@ -2049,7 +2049,7 @@ LLM local con Ollama. Se carga la primera vez que se usa un comando =ellama-*=, 
 Solo cuando la sesión X la arranca =~/.xinitrc= con =EMACS_EXWM=1= (en juntx, al entrar en tty1). En cualquier otro escritorio no se instala ni se carga.
 
 - =s-0= ... =s-9=: ir al escritorio N (lo crea si no existe).
-- =s-&=: lanzar un programa.
+- =s-d=: lanzar un programa.
 - =s-r=: reiniciar EXWM si una ventana se queda rara.
 - =s-w=: elegir escritorio.
 #+begin_src emacs-lisp
@@ -2065,7 +2065,7 @@ Solo cuando la sesión X la arranca =~/.xinitrc= con =EMACS_EXWM=1= (en juntx, a
     (setq exwm-input-global-keys
           `(([?\s-r] . exwm-reset)
             ([?\s-w] . exwm-workspace-switch)
-            ([?\s-&] . (lambda (cmd)
+            ([?\s-d] . (lambda (cmd)
                          (interactive (list (read-shell-command "$ ")))
                          (start-process-shell-command cmd nil cmd)))
             ,@(mapcar (lambda (i)
