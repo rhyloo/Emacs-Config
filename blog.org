@@ -240,7 +240,8 @@ Here is configurations without package needed.
     (catch 'done
       (dolist (f preferidas)
         (when (member f (font-family-list))
-          (set-face-attribute 'default nil :font f :height 120)
+          ;; Netbook (my/lite-p): 10" 1024x600 screen, smaller text.
+          (set-face-attribute 'default nil :font f :height (if my/lite-p 95 120))
           (throw 'done f)))))
   (setq-default line-spacing nil))
 
