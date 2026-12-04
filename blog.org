@@ -289,10 +289,13 @@ Here is configurations without package needed.
 
 ;; Shells open in an ordinary window below, not a side window: a side window
 ;; is locked in place (C-x 1 refuses, C-x b cannot show other buffers in it).
+;; On the netbook 600 px are too few to split: the shell takes the window.
 (add-to-list 'display-buffer-alist
-             '("\\*shell"
-               (display-buffer-reuse-window display-buffer-at-bottom)
-               (window-height . 0.3)))
+             (if my/lite-p
+                 '("\\*shell" (display-buffer-reuse-window display-buffer-same-window))
+               '("\\*shell"
+                 (display-buffer-reuse-window display-buffer-at-bottom)
+                 (window-height . 0.3))))
 
 (defun my/shell-here (&optional dir)
   "Abrir una shell nombrada según el directorio (local o remoto vía Tramp)."
