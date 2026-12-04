@@ -662,9 +662,9 @@ de modo va en azul y las demás ventanas se apagan (=auto-dim-other-buffers=).
   :mode ("\\.org\\'" . org-mode)
   :bind (("C-c a" . org-agenda)
          :map org-mode-map
-         ;; Show or hide every image of the buffer (C-x w d in other modes
-         ;; dedicates the window; in Org images matter more).
-         ("C-x w d" . org-toggle-inline-images))
+         ;; Show or hide every image of the buffer, next to the web keys
+         ;; (C-c w o / C-c w s).
+         ("C-c w d" . org-toggle-inline-images))
   :hook ((org-mode . (lambda () 
                        (display-line-numbers-mode -1)
                        (when (display-graphic-p) (org-indent-mode 1))))
@@ -2095,6 +2095,7 @@ El repo de la web está clonado en =~/web/= (en juntx, con una deploy key). Se e
 
 - =C-c w o=: traer lo último (películas y música las actualiza el servidor cada noche) y abrir la carpeta.
 - =C-c w s=: guardar, hacer commit de tus cambios y subirlos.
+- =C-c w d= (en Org): mostrar u ocultar las imágenes del fichero.
 
 Los ficheros que escribe el servidor (=movies.org=, =music.org= y sus =scripts/*_data.json=) nunca se suben desde aquí: si chocaran con los del servidor, su copia automática (=backup.sh=) se pararía.
 #+name: web-sync

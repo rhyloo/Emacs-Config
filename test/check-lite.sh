@@ -34,7 +34,7 @@ cat > "$work/probe.el" <<EOF
                               (bound-and-true-p global-hl-line-mode)
                               (bound-and-true-p global-company-mode) (bound-and-true-p global-diff-hl-mode)
                               (bound-and-true-p which-function-mode)
-                              (lookup-key org-mode-map (kbd "C-x w d")))))
+                              (lookup-key org-mode-map (kbd "C-c w d")))))
             (kill-emacs 0))))
 EOF
 tmux new-session -d -s check-lite -x 200 -y 50 \
