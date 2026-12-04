@@ -275,6 +275,18 @@ Here is configurations without package needed.
 (with-eval-after-load 'shell
   (define-key shell-mode-map (kbd "C-r") #'counsel-shell-history))
 
+;; Ending the shell (exit, C-d) kills its buffer, and the window it opened
+;; below closes with it; a window it merely reused stays.
+(setq shell-kill-buffer-on-exit t)
+(defun my/shell-close-own-window ()
+  "Delete this buffer's window if it was created just to show it."
+  (when-let* ((w (get-buffer-window)))
+    (when (and (eq (car (window-parameter w 'quit-restore)) 'window)
+               (not (one-window-p nil (window-frame w))))
+      (delete-window w))))
+(add-hook 'shell-mode-hook
+          (lambda () (add-hook 'kill-buffer-hook #'my/shell-close-own-window nil t)))
+
 ;; Shells open in an ordinary window below, not a side window: a side window
 ;; is locked in place (C-x 1 refuses, C-x b cannot show other buffers in it).
 (add-to-list 'display-buffer-alist
