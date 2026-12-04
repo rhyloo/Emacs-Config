@@ -424,7 +424,7 @@ To add words and characters to modeline
 #+end_src
 Show function
 #+begin_src emacs-lisp
-(which-function-mode 1)
+(unless my/lite-p (which-function-mode 1)) ; on the netbook it reparses headings on every pause
 (custom-set-faces
  '(which-func
    ((((class color)
@@ -660,7 +660,11 @@ de modo va en azul y las demás ventanas se apagan (=auto-dim-other-buffers=).
   ;; org-check-running-clock). This commit works; move it on purpose.
   :ensure (:ref "38e0eaeec4b1b3482be1afbf77373457bacd93f2")
   :mode ("\\.org\\'" . org-mode)
-  :bind (("C-c a" . org-agenda))
+  :bind (("C-c a" . org-agenda)
+         :map org-mode-map
+         ;; Show or hide every image of the buffer (C-x w d in other modes
+         ;; dedicates the window; in Org images matter more).
+         ("C-x w d" . org-toggle-inline-images))
   :hook ((org-mode . (lambda () 
                        (display-line-numbers-mode -1)
                        (when (display-graphic-p) (org-indent-mode 1))))
@@ -906,7 +910,8 @@ Magit is a complete text-based user interface to Git.
 (use-package company
   :ensure t
   :demand t
-  :init (global-company-mode 1)
+  ;; No pop-up completion on the netbook: it runs on every pause while typing.
+  :init (unless my/lite-p (global-company-mode 1))
   :config
   (setq company-idle-delay 0.3
         company-minimum-prefix-length 2
@@ -2002,8 +2007,9 @@ Marca en el margen las líneas añadidas, cambiadas y borradas respecto a git; s
          (magit-post-refresh . diff-hl-magit-post-refresh))
   :config
   ;; Marks refresh on save, not on every keystroke (flydiff runs a diff each
-  ;; time Emacs is idle, which is noticeable on big files).
-  (global-diff-hl-mode 1))
+  ;; time Emacs is idle, which is noticeable on big files). Off on the
+  ;; netbook: each save would run git on its slow disk.
+  (unless my/lite-p (global-diff-hl-mode 1)))
 #+end_src
 ** Claude Code
 Claude Code dentro de Emacs, en una ventana a la derecha. Sabe qué fichero y qué selección tienes, y sus cambios se muestran como diff para aceptarlos o no.
