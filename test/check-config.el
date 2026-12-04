@@ -174,14 +174,17 @@
     (find-file (expand-file-name "test.md" func-dir))
     (delete-other-windows)
     (my/files-side)
-    (let ((opened (and (eq (treemacs-current-visibility) 'visible)
-                       (string-prefix-p (file-truename func-dir)
-                                        (file-truename (treemacs-project->path (treemacs-project-at-point))))
-                       t)))
-      (my/files-side)
-      (push (format "side-panel: opened=%s closed=%s"
-                    opened (not (eq (treemacs-current-visibility) 'visible)))
-            out))
+    (cl-flet ((root () (directory-file-name (file-truename (treemacs-project->path (treemacs-project-at-point))))))
+      (let* ((dir (directory-file-name (file-truename func-dir)))
+             ;; The panel shows the folder of the current file, not its project.
+             (opened (and (eq (treemacs-current-visibility) 'visible) (equal (root) dir)))
+             ;; ^ goes up one folder; a on that folder goes back into it.
+             (up (progn (treemacs-root-up) (equal (root) (directory-file-name (file-name-directory dir)))))
+             (down (progn (treemacs-goto-file-node dir) (my/treemacs-a) (equal (root) dir))))
+        (my/files-side)
+        (push (format "side-panel: opened=%s up=%s down=%s closed=%s"
+                      opened up down (not (eq (treemacs-current-visibility) 'visible)))
+              out)))
     (push (format "git: diff-hl=%s" (bound-and-true-p global-diff-hl-mode)) out)
     ;; Terminal: ghostel must start a live shell with its native module.
     (let ((term (ghostel)))

@@ -1783,7 +1783,7 @@ window half drawn, so the refit itself runs right after, from a timer."
 ** Ficheros: dired y panel lateral en árbol
 Dired de siempre, con su barra inferior normal (hora, batería, columna...), y carpetas que se despliegan en su sitio. Sin iconos: nerd-icons necesita la fuente "Symbols Nerd Font" y sin ella salen cuadros.
 
-- =<f8>= o =C-c m f=: panel lateral en árbol (treemacs) con el proyecto del fichero actual; vuelve a pulsarlo para cerrarlo. =TAB= despliega una carpeta, =RET= abre el fichero en la ventana principal.
+- =<f8>= o =C-c m f=: panel lateral en árbol (treemacs) con la carpeta del fichero actual; vuelve a pulsarlo para cerrarlo. =TAB= despliega una carpeta, =RET= abre el fichero en la ventana principal. Como en dired, =^= sube a la carpeta de arriba y =a= entra en la carpeta (o abre el fichero).
 - =TAB=: desplegar o plegar una carpeta en su sitio; su contenido cuelga de ella con una línea =│= de color justo debajo de ella, un color por nivel.
 - Las carpetas muestran lo que ocupa su contenido (=du=, en segundo plano), no los 4K de la propia carpeta.
 - =(=: mostrar u ocultar permisos, tamaños y fechas.
@@ -1982,8 +1982,7 @@ are skipped."
 
 (use-package treemacs
   :ensure t
-  :commands (treemacs-add-and-display-current-project-exclusively
-             treemacs-current-visibility treemacs-get-local-window)
+  :commands (treemacs-current-visibility treemacs-get-local-window)
   :custom
   (treemacs-width 30)
   (treemacs-indentation 2)
@@ -2003,12 +2002,27 @@ are skipped."
   (if my/lite-p (treemacs-git-mode -1) (treemacs-git-mode 'deferred)))
 
 (defun my/files-side ()
-  "Show or hide the treemacs panel with the project of the current file."
+  "Show or hide the treemacs panel with the folder of the current file."
   (interactive)
   (require 'treemacs)
   (if (eq (treemacs-current-visibility) 'visible)
       (delete-window (treemacs-get-local-window))
-    (treemacs-add-and-display-current-project-exclusively)))
+    (let ((dir (treemacs-canonical-path default-directory)))
+      ;; What `treemacs-select-directory' does, without asking for the folder.
+      (treemacs--show-single-project dir (treemacs--filename dir)))))
+
+(defun my/treemacs-a ()
+  "Like `a' in dired: enter the folder at point, or open the file."
+  (interactive)
+  (let ((path (treemacs-button-get (treemacs-current-button) :path)))
+    (if (and (stringp path) (file-directory-p path))
+        (treemacs-root-down)
+      (treemacs-RET-action))))
+
+(with-eval-after-load 'treemacs
+  ;; Dired keys: ^ goes up a folder, a goes into one.
+  (keymap-set treemacs-mode-map "^" #'treemacs-root-up)
+  (keymap-set treemacs-mode-map "a" #'my/treemacs-a))
 
 (global-set-key (kbd "<f8>") #'my/files-side)
 #+end_src
