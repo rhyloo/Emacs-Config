@@ -558,6 +558,20 @@ https://www.reddit.com/r/emacs/comments/1h2o8hr/share_your_mx_compile_compilatio
   "w" (cons "web" my/web-map))
 
 (keymap-global-set "C-c m" (cons "mis comandos" my/keys-map))
+
+;; The netbook's wifi is off at boot; /usr/local/bin/wifi switches it and runs
+;; under sudo without a password (/etc/sudoers.d/wifi).
+(defun my/wifi-toggle ()
+  "Turn the netbook's wifi on if it is off, or off if it is on."
+  (interactive)
+  (let* ((on (equal (string-trim (shell-command-to-string "wifi status")) "on"))
+         (action (if on "off" "on")))
+    (unless (zerop (call-process "sudo" nil nil nil "-n" "wifi" action))
+      (user-error "No se pudo ejecutar: sudo wifi %s" action))
+    (message (if on "Wifi apagado" "Wifi encendido: la IP llega en unos segundos"))))
+
+(when (and my/lite-p (executable-find "wifi"))
+  (keymap-set my/keys-map "i" '("wifi sí/no" . my/wifi-toggle)))
 #+end_src
 * Packages
 ** Use-package 
