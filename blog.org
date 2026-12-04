@@ -2084,6 +2084,21 @@ En el Atom cada =C-n= o desplazamiento redibuja la ventana entera. Esto le ahorr
   (global-hl-line-mode -1))
 #+end_src
 
+** Org: sin cursor sobre las imágenes
+Con el cursor encima de una imagen de Org, Emacs dibuja un recuadro blanco del tamaño de la imagen y lo redibuja en cada movimiento: feo, y en juntx se nota el tirón. Como ya hace el modo Markdown, el cursor se esconde mientras está sobre una imagen.
+#+name: org-image-cursor
+#+begin_src emacs-lisp
+(defun my/org-hide-cursor-on-image ()
+  "Hide the cursor while point is on an inline image."
+  (let ((display (get-char-property (point) 'display)))
+    (if (eq (car-safe display) 'image)
+        (setq-local cursor-type nil)
+      (kill-local-variable 'cursor-type))))
+
+(add-hook 'org-mode-hook
+          (lambda () (add-hook 'post-command-hook #'my/org-hide-cursor-on-image nil t)))
+#+end_src
+
 ** Web: editar rhyloo.com en local
 El repo de la web está clonado en =~/web/= (en juntx, con una deploy key). Se edita en local, sin esperas de SSH, y se sube a GitHub; el servidor hace =git pull= cada 30 min y publica cada 20.
 
