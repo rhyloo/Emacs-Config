@@ -509,7 +509,6 @@ https://www.reddit.com/r/emacs/comments/1h2o8hr/share_your_mx_compile_compilatio
 (global-set-key (kbd "<f5>") 'my/reload-emacs-configuration)
 (global-set-key (kbd "<f6>") 'recompile)
 (global-set-key (kbd "<f9>") 'my/get-pwd)
-(global-set-key (kbd "\C-c M-+") 'my/create-temp)
 
 (global-set-key (kbd "C-c l") 'counsel-locate)
 (global-set-key (kbd "C-x q") 'project-compile)
@@ -517,11 +516,30 @@ https://www.reddit.com/r/emacs/comments/1h2o8hr/share_your_mx_compile_compilatio
 (global-set-key (kbd "C-c k") 'kill-buffer-and-window)
 (global-set-key (kbd "C-c a") 'org-agenda)
 (global-set-key (kbd "M-+") 'dired-create-empty-file)
-(global-set-key (kbd "C-c t") #'my/shell-here)
-(global-set-key (kbd "C-c T") #'my/shell-remote)
-(global-set-key (kbd "C-c s") #'my/switch-shell)
 (global-set-key (kbd "C-c i") #'counsel-imenu)
 (global-set-key (kbd "C-c j") #'counsel-file-jump)
+
+;; My own commands, all under C-c m: press C-c m and wait, and which-key lists
+;; them with these labels. F1, F5, F8 and F9 stay as shortcuts.
+(defvar-keymap my/web-map
+  :doc "Editing rhyloo.com locally (see \"Web: editar rhyloo.com en local\")."
+  "o" '("traer y abrir la web" . my/web-open)
+  "s" '("subir la web" . my/web-push)
+  "d" '("imágenes de Org sí/no" . org-toggle-inline-images))
+
+(defvar-keymap my/keys-map
+  :doc "My own commands (C-c m)."
+  "c" '("abrir la configuración" . my/find-emacs-configuration)
+  "r" '("recargar la configuración" . my/reload-emacs-configuration)
+  "p" '("copiar la ruta del fichero" . my/get-pwd)
+  "n" '("nuevo fichero/carpeta en /tmp" . my/create-temp)
+  "f" '("panel de ficheros" . my/files-side)
+  "t" '("shell aquí" . my/shell-here)
+  "T" '("shell remota (ssh)" . my/shell-remote)
+  "s" '("saltar a otra shell" . my/switch-shell)
+  "w" (cons "web" my/web-map))
+
+(keymap-global-set "C-c m" (cons "mis comandos" my/keys-map))
 #+end_src
 * Packages
 ** Use-package 
@@ -660,11 +678,7 @@ de modo va en azul y las demás ventanas se apagan (=auto-dim-other-buffers=).
   ;; org-check-running-clock). This commit works; move it on purpose.
   :ensure (:ref "38e0eaeec4b1b3482be1afbf77373457bacd93f2")
   :mode ("\\.org\\'" . org-mode)
-  :bind (("C-c a" . org-agenda)
-         :map org-mode-map
-         ;; Show or hide every image of the buffer, next to the web keys
-         ;; (C-c w o / C-c w s).
-         ("C-c w d" . org-toggle-inline-images))
+  :bind (("C-c a" . org-agenda))
   :hook ((org-mode . (lambda () 
                        (display-line-numbers-mode -1)
                        (when (and (display-graphic-p) (not my/lite-p)) ; recomputed on every edit: too slow on the netbook
@@ -2096,9 +2110,9 @@ En el Atom cada =C-n= o desplazamiento redibuja la ventana entera. Esto le ahorr
 ** Web: editar rhyloo.com en local
 El repo de la web está clonado en =~/web/= (en juntx, con una deploy key). Se edita en local, sin esperas de SSH, y se sube a GitHub; el servidor hace =git pull= cada 30 min y publica cada 20.
 
-- =C-c w o=: traer lo último (películas y música las actualiza el servidor cada noche) y abrir la carpeta.
-- =C-c w s=: guardar, hacer commit de tus cambios y subirlos.
-- =C-c w d= (en Org): mostrar u ocultar las imágenes del fichero.
+- =C-c m w o=: traer lo último (películas y música las actualiza el servidor cada noche) y abrir la carpeta.
+- =C-c m w s=: guardar, hacer commit de tus cambios y subirlos.
+- =C-c m w d= (en Org): mostrar u ocultar las imágenes del fichero.
 
 Los ficheros que escribe el servidor (=movies.org=, =music.org= y sus =scripts/*_data.json=) nunca se suben desde aquí: si chocaran con los del servidor, su copia automática (=backup.sh=) se pararía.
 #+name: web-sync
@@ -2132,8 +2146,6 @@ Los ficheros que escribe el servidor (=movies.org=, =music.org= y sus =scripts/*
            (mapconcat #'shell-quote-argument my/web-server-files " ")
            (shell-quote-argument (format-time-string "Blog: %Y-%m-%d %H:%M")))))
 
-(global-set-key (kbd "C-c w o") #'my/web-open)
-(global-set-key (kbd "C-c w s") #'my/web-push)
 #+end_src
 
 ** Recolección de basura: gcmh

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test for the "web-sync" block of blog.org (C-c w s): against a throwaway
+# Test for the "web-sync" block of blog.org (C-c m w s): against a throwaway
 # remote, your edits are committed and pushed, but files the server rewrites
 # (movies.org, music.org, scripts/*_data.json) never are.
 # Usage: test/check-web.sh
