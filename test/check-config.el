@@ -174,12 +174,13 @@
     (find-file (expand-file-name "test.md" func-dir))
     (delete-other-windows)
     (my/files-side)
-    (let ((opened (and (window-parameter (selected-window) 'my/files-side)
-                       (derived-mode-p 'dired-mode) t)))
+    (let ((opened (and (eq (treemacs-current-visibility) 'visible)
+                       (string-prefix-p (file-truename func-dir)
+                                        (file-truename (treemacs-project->path (treemacs-project-at-point))))
+                       t)))
       (my/files-side)
       (push (format "side-panel: opened=%s closed=%s"
-                    opened (null (seq-find (lambda (w) (window-parameter w 'my/files-side))
-                                           (window-list))))
+                    opened (not (eq (treemacs-current-visibility) 'visible)))
             out))
     (push (format "git: diff-hl=%s" (bound-and-true-p global-diff-hl-mode)) out)
     ;; Terminal: ghostel must start a live shell with its native module.

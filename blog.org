@@ -235,8 +235,11 @@ Here is configurations without package needed.
   (tooltip-mode -1)                                     ;; Disable tooltips
   (set-fringe-mode 3)                                   ;; Give some breathing room (borders)
   (add-to-list 'default-frame-alist '(fullscreen . maximized))
-  (let ((preferidas '("JetBrains Mono" "Iosevka" "Cascadia Code"
-                      "Fira Code" "IBM Plex Mono" "DejaVu Sans Mono" "Menlo")))
+  (let ((preferidas (if my/lite-p
+                        ;; Netbook: DejaVu is drawn sharpest at small sizes.
+                        '("DejaVu Sans Mono")
+                      '("JetBrains Mono" "Iosevka" "Cascadia Code"
+                        "Fira Code" "IBM Plex Mono" "DejaVu Sans Mono" "Menlo"))))
     (catch 'done
       (dolist (f preferidas)
         (when (member f (font-family-list))
@@ -1777,10 +1780,10 @@ window half drawn, so the refit itself runs right after, from a timer."
     (remove-hook 'text-scale-mode-hook #'my/md-live--rescale t)
     (remove-overlays (point-min) (point-max) 'my/md-live)))
 #+end_src
-** Ficheros: dired con panel lateral
+** Ficheros: dired y panel lateral en árbol
 Dired de siempre, con su barra inferior normal (hora, batería, columna...), y carpetas que se despliegan en su sitio. Sin iconos: nerd-icons necesita la fuente "Symbols Nerd Font" y sin ella salen cuadros.
 
-- =<f8>=: panel lateral con la carpeta del proyecto (vuelve a pulsarlo para cerrarlo). =RET= abre el fichero en la ventana principal.
+- =<f8>= o =C-c m f=: panel lateral en árbol (treemacs) con el proyecto del fichero actual; vuelve a pulsarlo para cerrarlo. =TAB= despliega una carpeta, =RET= abre el fichero en la ventana principal.
 - =TAB=: desplegar o plegar una carpeta en su sitio; su contenido cuelga de ella con una línea =│= de color justo debajo de ella, un color por nivel.
 - Las carpetas muestran lo que ocupa su contenido (=du=, en segundo plano), no los 4K de la propia carpeta.
 - =(=: mostrar u ocultar permisos, tamaños y fechas.
@@ -1977,40 +1980,31 @@ are skipped."
                                  t t nil 1)))))
           (forward-line 1))))))
 
-(defvar my/files-side-width 35
-  "Width, in columns, of the side panel opened with F8.")
-
-(defun my/files-side--root ()
-  "Folder for the side panel: the project of the current file, or its folder."
-  (if-let* ((project (project-current)))
-      (project-root project)
-    default-directory))
-
-(defun my/files-side--open-file ()
-  "Open the file at point in the main window; folders open in the panel."
-  (interactive)
-  (let ((file (dired-get-file-for-visit)))
-    (if (file-directory-p file)
-        (dired-find-alternate-file)
-      (select-window (or (get-mru-window nil nil t) (next-window)))
-      (find-file file))))
+(use-package treemacs
+  :ensure t
+  :commands (treemacs-add-and-display-current-project-exclusively
+             treemacs-current-visibility treemacs-get-local-window)
+  :custom
+  (treemacs-width 30)
+  (treemacs-indentation 2)
+  (treemacs-is-never-other-window t) ; C-x o skips the panel
+  ;; The panel always shows the current project, so there is nothing to keep
+  ;; between sessions (and no prompt about folders that no longer exist).
+  (treemacs-persist-file nil)
+  :config
+  (treemacs-follow-mode 1)             ; highlight the file you are editing
+  (treemacs-filewatch-mode 1)          ; refresh when files change
+  (when my/lite-p (treemacs-resize-icons 14)) ; more rows on the 600 px screen
+  ;; Git colours run git (and python) in the background: not on the netbook.
+  (if my/lite-p (treemacs-git-mode -1) (treemacs-git-mode 'deferred)))
 
 (defun my/files-side ()
-  "Show or hide a dired panel on the left with the current project."
+  "Show or hide the treemacs panel with the project of the current file."
   (interactive)
-  (if-let* ((win (seq-find (lambda (w) (window-parameter w 'my/files-side))
-                           (window-list))))
-      (delete-window win)
-    (let* ((buf (dired-noselect (my/files-side--root)))
-           (win (display-buffer-in-side-window
-                 buf `((side . left) (slot . 0) (window-width . ,my/files-side-width)
-                       (preserve-size . (t . nil))
-                       (window-parameters . ((no-delete-other-windows . t)
-                                             (my/files-side . t)))))))
-      (with-current-buffer buf
-        (dired-hide-details-mode 1)
-        (local-set-key (kbd "RET") #'my/files-side--open-file))
-      (select-window win))))
+  (require 'treemacs)
+  (if (eq (treemacs-current-visibility) 'visible)
+      (delete-window (treemacs-get-local-window))
+    (treemacs-add-and-display-current-project-exclusively)))
 
 (global-set-key (kbd "<f8>") #'my/files-side)
 #+end_src
