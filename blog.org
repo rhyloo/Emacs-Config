@@ -1991,10 +1991,14 @@ are skipped."
   ;; The panel always shows the current project, so there is nothing to keep
   ;; between sessions (and no prompt about folders that no longer exist).
   (treemacs-persist-file nil)
+  ;; Plain text tree: no icons, no mode line, no refresh messages.
+  (treemacs-no-png-images t)
+  (treemacs-user-mode-line-format 'none)
+  (treemacs-silent-refresh t)
+  (treemacs-silent-filewatch t)
   :config
   (treemacs-follow-mode 1)             ; highlight the file you are editing
   (treemacs-filewatch-mode 1)          ; refresh when files change
-  (when my/lite-p (treemacs-resize-icons 14)) ; more rows on the 600 px screen
   ;; Git colours run git (and python) in the background: not on the netbook.
   (if my/lite-p (treemacs-git-mode -1) (treemacs-git-mode 'deferred)))
 
