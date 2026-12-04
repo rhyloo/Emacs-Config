@@ -272,11 +272,11 @@ Here is configurations without package needed.
 (with-eval-after-load 'shell
   (define-key shell-mode-map (kbd "C-r") #'counsel-shell-history))
 
+;; Shells open in an ordinary window below, not a side window: a side window
+;; is locked in place (C-x 1 refuses, C-x b cannot show other buffers in it).
 (add-to-list 'display-buffer-alist
              '("\\*shell"
-               (display-buffer-reuse-window display-buffer-in-side-window)
-               (side . bottom)
-               (slot . 0)
+               (display-buffer-reuse-window display-buffer-at-bottom)
                (window-height . 0.3)))
 
 (defun my/shell-here (&optional dir)
