@@ -682,8 +682,10 @@ de modo va en azul y las demás ventanas se apagan (=auto-dim-other-buffers=).
         org-fold-core-style 'text-properties)
 
   ;; --- Images and Source Code ---
+  ;; On the netbook (600 px tall screen) an image taller than the window makes
+  ;; every C-n and scroll crawl, so images are shown at most 400 px wide.
   (setq org-startup-with-inline-images nil
-        org-image-actual-width nil
+        org-image-actual-width (if my/lite-p 400 nil)
         org-src-fontify-natively t
         org-src-tab-acts-natively t
         org-src-preserve-indentation t
@@ -2066,6 +2068,20 @@ En una máquina ligera el Emacs que ya está abierto (el de la sesión gráfica 
 (when my/lite-p
   (require 'server)
   (unless (or (daemonp) (server-running-p)) (server-start))) ; a daemon starts its own
+#+end_src
+
+** Moverse rápido por el texto en una máquina ligera
+En el Atom cada =C-n= o desplazamiento redibuja la ventana entera. Esto le ahorra trabajo: sin texto de derecha a izquierda, sin colorear lo que se salta al desplazar rápido, sin cursor parpadeante (redibuja dos veces por segundo) y sin resaltar la línea actual.
+#+begin_src emacs-lisp
+(when my/lite-p
+  (setq-default bidi-paragraph-direction 'left-to-right)
+  (setq bidi-inhibit-bpa t
+        auto-window-vscroll nil
+        fast-but-imprecise-scrolling t
+        redisplay-skip-fontification-on-input t
+        scroll-conservatively 101)
+  (blink-cursor-mode -1)
+  (global-hl-line-mode -1))
 #+end_src
 
 ** Web: editar rhyloo.com en local
