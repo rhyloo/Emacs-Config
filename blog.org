@@ -667,7 +667,8 @@ de modo va en azul y las demás ventanas se apagan (=auto-dim-other-buffers=).
          ("C-c w d" . org-toggle-inline-images))
   :hook ((org-mode . (lambda () 
                        (display-line-numbers-mode -1)
-                       (when (display-graphic-p) (org-indent-mode 1))))
+                       (when (and (display-graphic-p) (not my/lite-p)) ; recomputed on every edit: too slow on the netbook
+                         (org-indent-mode 1))))
          (org-mode . (lambda () (add-hook 'after-save-hook #'efs/org-babel-tangle-config))))
   :init
   ;; On a slow machine loading Org takes ~3 s: do it while Emacs is idle
@@ -883,6 +884,8 @@ Magit is a complete text-based user interface to Git.
   (add-hook 'find-file-hook #'my/enable-undo-tree-once)
   :custom
   (undo-tree-visualizer-diff t)
+  ;; On the netbook history stays in memory: no extra writes to its failing disk.
+  (undo-tree-auto-save-history (not my/lite-p))
   ;; Kept under the cache directory so undo history survives a reboot.
   (undo-tree-history-directory-alist
    `(("." . ,(no-littering-expand-var-file-name "undo-tree-hist/"))))
@@ -1155,7 +1158,7 @@ Magit is a complete text-based user interface to Git.
   :ensure t
   :after (ivy counsel)
   :demand t
-  :init (ivy-rich-mode 1)
+  :init (unless my/lite-p (ivy-rich-mode 1)) ; extra columns are slow to build on the netbook
   :config
   (setq ivy-rich-path-style 'abbrev))
 
