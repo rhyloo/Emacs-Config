@@ -543,6 +543,7 @@ https://www.reddit.com/r/emacs/comments/1h2o8hr/share_your_mx_compile_compilatio
   :doc "Editing rhyloo.com locally (see \"Web: editar rhyloo.com en local\")."
   "o" '("traer y abrir la web" . my/web-open)
   "s" '("subir la web" . my/web-push)
+  "n" '("nuevo post" . my/web-new-post)
   "d" '("imágenes de Org sí/no" . org-toggle-inline-images))
 
 (defvar-keymap my/keys-map
@@ -2155,6 +2156,7 @@ El repo de la web está clonado en =~/web/= (en juntx, con una deploy key). Se e
 
 - =C-c m w o=: traer lo último (películas y música las actualiza el servidor cada noche) y abrir la carpeta.
 - =C-c m w s=: guardar, hacer commit de tus cambios y subirlos.
+- =C-c m w n=: nuevo post. Pide título, descripción, nombre del fichero y portada (se copia a =blog/files/<nombre>/=), y crea =blog/<nombre>-draft.org= con todo el encabezado relleno. Mientras acabe en =-draft.org= no se publica.
 - =C-c m w d= (en Org): mostrar u ocultar las imágenes del fichero.
 
 Los ficheros que escribe el servidor (=movies.org=, =music.org= y sus =scripts/*_data.json=) nunca se suben desde aquí: si chocaran con los del servidor, su copia automática (=backup.sh=) se pararía.
@@ -2188,6 +2190,51 @@ Los ficheros que escribe el servidor (=movies.org=, =music.org= y sus =scripts/*
    (format "git add -A -- . %s && (git diff --cached --quiet || git commit -m %s) && git pull --rebase --autostash && git push"
            (mapconcat #'shell-quote-argument my/web-server-files " ")
            (shell-quote-argument (format-time-string "Blog: %Y-%m-%d %H:%M")))))
+
+(defun my/web--slug (title)
+  "File name for TITLE: lower case, no accents, words joined by hyphens."
+  (require 'ucs-normalize)
+  ;; NFD splits "ó" into "o" plus an accent mark (category Mn), dropped here.
+  (let ((plain (seq-remove (lambda (c) (eq (get-char-code-property c 'general-category) 'Mn))
+                           (ucs-normalize-NFD-string title))))
+    (string-trim (replace-regexp-in-string "[^a-z0-9]+" "-" (downcase (concat plain))) "-" "-")))
+
+(defun my/web-new-post (title description slug cover)
+  "Create blog/SLUG-draft.org with every header filled in and open it.
+Asks for TITLE, DESCRIPTION (shown on the blog card), SLUG (file name and
+URL) and COVER, an image copied to blog/files/SLUG/; \"\" means no cover.
+The post stays a draft, unpublished, while its name ends in -draft.org."
+  (interactive
+   (let* ((title (read-string "Título: "))
+          (description (read-string "Descripción (tarjeta del blog): "))
+          (slug (read-string "Nombre del fichero: " (my/web--slug title)))
+          ;; Ask first: with ivy, RET on an empty file prompt picks a file.
+          (cover (if (y-or-n-p "¿Tiene portada? ")
+                     (read-file-name "Imagen de portada: " nil nil t)
+                   "")))
+     (list title description slug cover)))
+  (when (string-empty-p (string-trim title)) (user-error "Falta el título"))
+  (when (string-empty-p slug) (user-error "Falta el nombre del fichero"))
+  (let* ((blog (expand-file-name "blog/" my/web-dir))
+         (file (expand-file-name (concat slug "-draft.org") blog))
+         (cover-rel (unless (or (string-empty-p cover) (file-directory-p cover))
+                      (concat "files/" slug "/" (file-name-nondirectory cover)))))
+    (unless (file-directory-p blog) (user-error "No existe %s: clona antes la web" blog))
+    (when (or (file-exists-p file) (file-exists-p (expand-file-name (concat slug ".org") blog)))
+      (user-error "Ya existe un post llamado %s" slug))
+    (when cover-rel
+      (make-directory (file-name-directory (expand-file-name cover-rel blog)) t)
+      (copy-file cover (expand-file-name cover-rel blog)))
+    (find-file file)
+    (insert (format "#+title: %s\n#+date: %s\n#+last_modified: %s\n#+author: Rhyloo\n"
+                    (string-trim title)
+                    (format-time-string "<%Y-%m-%d %a>")
+                    (format-time-string "%Y-%m-%d %H:%M:%S"))
+            (if cover-rel (format "#+cover_image: %s\n" cover-rel) "")
+            (format "#+description: %s\n" (string-trim description))
+            "#+OPTIONS: broken-links:t htmlize-source:t ^:nil num:nil toc:nil \\n:t\n"
+            "# Borrador: para publicarlo, quita -draft del nombre del fichero.\n\n")
+    (save-buffer)))
 
 #+end_src
 
