@@ -735,9 +735,11 @@ de modo va en azul y las demás ventanas se apagan (=auto-dim-other-buffers=).
   ;; --- Images and Source Code ---
   ;; On the netbook (600 px tall screen) an image taller than the window makes
   ;; every C-n and scroll crawl, so images are shown at most 400 px wide.
+  ;; Colouring blocks in their own language is also off there: the 280 KB
+  ;; HTML export block in movies.org took 4.4 s to draw (0.04 s without).
   (setq org-startup-with-inline-images nil
         org-image-actual-width (if my/lite-p 400 nil)
-        org-src-fontify-natively t
+        org-src-fontify-natively (not my/lite-p)
         org-src-tab-acts-natively t
         org-src-preserve-indentation t
         org-edit-src-content-indentation 1
