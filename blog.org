@@ -2335,3 +2335,17 @@ Recolecta cuando Emacs está ocioso y deja el umbral alto mientras trabajas.
   (when my/lite-p (setq gcmh-high-cons-threshold (* 16 1024 1024)))
   (gcmh-mode 1))
 #+end_src
+
+** Software factory: potato-phy
+Dashboard to create projects and manage software factory tickets (~~/Documents/potato-phy~) from Emacs. ~C-c p f~ opens ~*potato-factory*~ and ~?~ shows the menu; ~M-x potato-init-project~ / ~M-x potato-adopt-repo~ set up a repo.
+/Block generated with AI (Grok Bot)./
+#+begin_src emacs-lisp
+(use-package potato
+  :ensure nil
+  :load-path "~/Documents/potato-phy/emacs"
+  :commands (potato-dashboard potato-init-project potato-adopt-repo)
+  :custom
+  (potato-factory-executable "~/Documents/potato-phy/factory")
+  :bind
+  ("C-c p f" . potato-dashboard))
+#+end_src
