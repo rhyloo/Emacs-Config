@@ -1263,6 +1263,92 @@ Forge integra GitLab/GitHub con Magit: crear y revisar merge requests e issues s
     :ensure t
     :defer t))
 #+end_src
+** Hledger (finanzas)
+=ledger-mode= para los =.journal= de hledger (=~/Documents/Finanzas/Juntx=). Los ficheros llevan =-*- Hledger -*-=, por eso =hledger-mode= es un alias.
+
+- =C-c r=: repetir un movimiento. Eliges el concepto (Mercadona, nómina, gasolina...) y copia el último con ese concepto, con la fecha de hoy, encima del más reciente (los ficheros van del más nuevo al más viejo). El cursor queda en el primer importe.
+- =TAB= al final de una cuenta o concepto: completa. Las cuentas salen de las directivas =account= de =libro.journal= (plan de cuentas 2027).
+- =C-c C-o C-r=: informes con hledger (gasto del mes, saldos, registro de la cuenta bajo el cursor).
+- =C-c C-q=: alinea los importes del movimiento.
+- =C-c m $= (en cualquier sitio): panel de finanzas dentro de Emacs (=moneyapp/finanzas.el=), en tablas. =1 2 3= cambian de vista (Resumen, Gastos, Vivienda), =RET= abre la fila, =^= vuelve, =-= / =+= ajustan los parámetros de vivienda, =s= cambia de sueldo, =g= actualiza.
+#+begin_src emacs-lisp
+(use-package ledger-mode
+  :ensure t
+  :mode ("\\.journal\\'" . ledger-mode)
+  :bind (:map ledger-mode-map ("C-c r" . my/ledger-repetir))
+  :init (defalias 'hledger-mode #'ledger-mode)
+  :hook (ledger-mode . (lambda () (setq-local tab-always-indent 'complete)))
+  :custom
+  (ledger-binary-path "hledger")
+  (ledger-mode-should-check-version nil)  ; the check runs `ledger --version'
+  (ledger-report-links-in-register nil)   ; needs ledger's --prepend-format
+  (ledger-report-auto-width nil)          ; adds --columns, unknown to hledger 1.19
+  (ledger-report-use-native-highlighting nil) ; adds --color --force-color, ledger only
+  (ledger-highlight-xact-under-point nil)  ; no overlay on the transaction at point
+  (ledger-default-date-format "%Y-%m-%d")
+  (ledger-post-amount-alignment-column 60)
+  (ledger-accounts-file (expand-file-name "~/Documents/Finanzas/Juntx/libro.journal"))
+  ;; No -f: hledger reads LEDGER_FILE or ~/.hledger.journal, every year included.
+  (ledger-reports
+   '(("gasto mes"   "%(binary) bal ^Expenses -p thismonth --depth 3 -S")
+     ("gasto año"   "%(binary) bal ^Expenses -p thisyear --depth 2 -S")
+     ("saldos"      "%(binary) bal ^Assets ^Liabilities")
+     ("cuenta"      "%(binary) reg %(account)")
+     ("comprobar"   "%(binary) bal -e tomorrow --depth 1"))))
+
+(use-package finanzas
+  :ensure nil
+  :load-path "~/Documents/Finanzas/moneyapp"
+  :commands finanzas
+  ;; C-c f is hideshow's in code buffers: under my own C-c m prefix instead.
+  :init (keymap-set my/keys-map "$" '("finanzas" . finanzas)))
+
+(defun my/ledger--latest ()
+  "Alist (PAYEE . POSTINGS) with the latest transaction of each payee.
+Reads this buffer and then the other YYYY.journal files next to it, newest
+year first; inside a file the newest transaction is the first one."
+  (let ((seen (make-hash-table :test #'equal)) out
+        (here (and buffer-file-name (file-truename buffer-file-name))))
+    (dolist (src (cons (current-buffer)
+                       (seq-remove (lambda (f) (equal (file-truename f) here))
+                                   (sort (directory-files default-directory t "\\`[0-9]\\{4\\}\\.journal\\'")
+                                         #'string>))))
+      (with-temp-buffer
+        (if (bufferp src) (insert-buffer-substring src) (insert-file-contents src))
+        (goto-char (point-min))
+        (while (re-search-forward
+                "^[0-9]\\{4\\}-[0-9][0-9]-[0-9][0-9] +\\(?:[*!] +\\)?\\([^;\n]*?\\)[ \t]*\\(?:;.*\\)?\n" nil t)
+          (let ((payee (match-string-no-properties 1))
+                (beg (point))
+                (end (if (re-search-forward "^[ \t]*$" nil t) (match-beginning 0) (point-max))))
+            (unless (or (string-empty-p payee) (gethash payee seen))
+              (puthash payee t seen)
+              (push (cons payee (buffer-substring-no-properties beg end)) out))))))
+    (nreverse out)))
+
+(defun my/ledger-repetir (payee postings date)
+  "Copy the latest transaction of PAYEE, dated DATE, above the newest one."
+  (interactive
+   (let* ((xs (my/ledger--latest))
+          (p (completing-read "Repetir: " xs nil t)))
+     (list p (cdr (assoc p xs))
+           (read-string "Fecha: " (format-time-string "%Y-%m-%d")))))
+  (goto-char (point-min))
+  ;; Before the first dated transaction; a file without any gets it at the end.
+  (if (re-search-forward "^[0-9]\\{4\\}-" nil t)
+      (beginning-of-line)
+    (goto-char (point-max))
+    (unless (bolp) (insert "\n"))
+    (insert "\n"))
+  (let ((beg (point)))
+    (insert (format "%s * %s\n%s\n" date payee (string-trim-right postings)))
+    (let ((end (point)))
+      (unless (eobp) (insert "\n"))
+      (goto-char beg)
+      (when (re-search-forward "[-+]?[0-9]+\\(?:[.,][0-9]+\\)?[ \t]*$" end t)
+      (goto-char (match-end 0))
+        (skip-chars-backward " \t")))))
+#+end_src
 ** Markdown
 Edición de Markdown con vista previa en el navegador que se actualiza mientras escribes (como la de VSCode). Los bloques =```mermaid= se dibujan como diagramas.
 
