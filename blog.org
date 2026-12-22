@@ -3326,19 +3326,6 @@ and `other' (remaining active states such as queued/resolved)."
     ("delete" "deleting...")
     (_ (format "%s..." (or op "busy")))))
 
-(defun potato--active-ops-badge (root)
-  "Return propertized header badge for live async ops in ROOT, or \"\"."
-  (let ((ops (potato--live-ops-for-root root)))
-    (if (null ops)
-        ""
-      (let ((desc (mapconcat
-                   (lambda (e)
-                     (let ((op (or (plist-get e :op) "op"))
-                           (tid (plist-get e :id)))
-                       (if tid (format "%s %s" op tid) op)))
-                   ops ", ")))
-        (propertize (format "[active: %s]" desc) 'face 'potato-header-active-op)))))
-
 (defun potato--ticket-process (root id)
   "Return the live factory process working on ticket ID in ROOT, or nil."
   (when (and root id)
@@ -3535,8 +3522,8 @@ Rejects malformed lines without throwing errors."
                   ((< low 50) 'potato-header-quota-warn)
                   (t 'potato-header-quota-ok)))
            (text (if (string-empty-p cd)
-                     (format "[5h:%d%% · wk:%d%%]" p5 pw)
-                   (format "[5h:%d%% %s · wk:%d%%]" p5 cd pw))))
+                     (format "[quota %d%%%% · wk %d%%%%]" p5 pw)
+                   (format "[quota %d%%%% (%s) · wk %d%%%%]" p5 cd pw))))
       (propertize text 'face face))))
 
 (defun potato--invalidate-quota (&optional buf)
@@ -3610,7 +3597,6 @@ Deduplicates concurrent fetches using `potato--quota-proc'."
                                     (if (equal e "auto") "phase" e)))
                           'face 'potato-header-meta))
          (quota (potato--format-quota-badge))
-         (active (potato--active-ops-badge potato--root))
          (warns (string-join
                  (delq nil
                        (list (when potato--no-commits
@@ -3625,7 +3611,7 @@ Deduplicates concurrent fetches using `potato--quota-proc'."
          (hint-full (propertize potato--key-hint 'face 'potato-key-hint))
          (hint-short (propertize potato--key-hint-compact 'face 'potato-key-hint))
          (core (string-join
-                (cl-remove-if #'string-empty-p (list adopt-warn repo eff quota active warns flt))
+                (cl-remove-if #'string-empty-p (list adopt-warn repo eff quota warns flt))
                 " "))
          (with-counts (if (string-empty-p counts)
                           core
