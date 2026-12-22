@@ -2804,6 +2804,24 @@ resume command of the ticket's agent from profiles.conf."
   "Face for the collapsible closed/merged history section header row."
   :group 'potato)
 
+(defface potato-section-header
+  '((((class color) (min-colors 88) (background dark))
+     :foreground "#d3d7cf" :background "#202428" :weight bold)
+    (((class color) (min-colors 88) (background light))
+     :foreground "#1f2937" :background "#eef1f5" :weight bold)
+    (t :inherit bold))
+  "Face for active state-group section header rows in the dashboard."
+  :group 'potato)
+
+(defface potato-section-rule
+  '((((class color) (min-colors 88) (background dark))
+     :foreground "#555753" :background "#202428")
+    (((class color) (min-colors 88) (background light))
+     :foreground "#9ca3af" :background "#eef1f5")
+    (t :inherit shadow))
+  "Face for horizontal divider rules inside dashboard section headers."
+  :group 'potato)
+
 (defvar-local potato--root nil
   "Repository root associated with this dashboard buffer.")
 
@@ -2858,6 +2876,18 @@ resume command of the ticket's agent from profiles.conf."
 (defconst potato--history-row-id 'potato--history-section
   "Tabulated-list entry ID used for the collapsible closed/merged history row.")
 
+(defconst potato--section-groups
+  '((attention potato--section-attention "CHECK" "Attention / check criteria" "review, approve, or fix")
+    (running   potato--section-running   "RUN"   "Running & investigating"    "follow live logs")
+    (ready     potato--section-ready     "READY" "Merge ready"                "try, diff, or deliver")
+    (other     potato--section-other     "QUEUE" "Queued & other active"      "run or inspect"))
+  "Ordered active dashboard state-group definitions.
+Each entry is (GROUP-KEY ROW-ID BADGE TITLE HINT).")
+
+(defconst potato--section-row-ids
+  (mapcar #'cadr potato--section-groups)
+  "Tabulated-list entry IDs used for active state-group divider rows.")
+
 (defvar-local potato--history-expanded nil
   "Non-nil when closed/merged tickets are expanded in the `active' view.")
 
@@ -2906,7 +2936,7 @@ same folder basename already points to a different repository."
   "Active ticket filter: `active', `review', kind, or `all'.")
 
 (defconst potato--key-hint
-  "i mission  p spike  n feat  b fix  SPC next  RET panel  W effort  / filter  ? help"
+  "i mission  p spike  n feat  b fix  TAB section  SPC next  RET panel  O old  / filter  ? help"
   "One-line English key hint shown in the dashboard header and `?` fallback.")
 
 (defconst potato--key-hint-compact
@@ -3092,9 +3122,40 @@ Each plist has :id :state :approved :agent :attempts :branch :session-id
   "Return non-nil if ID is the collapsible history header row sentinel."
   (eq id potato--history-row-id))
 
+(defun potato--section-divider-id-p (id)
+  "Return non-nil if ID is an active state-group divider row sentinel."
+  (memq id potato--section-row-ids))
+
+(defun potato--section-row-id-p (id)
+  "Return non-nil if ID is any dashboard section header row (active or OLD)."
+  (or (potato--section-divider-id-p id)
+      (potato--history-row-id-p id)))
+
 (defun potato--on-history-row-p ()
   "Return non-nil if point is on the collapsible closed/merged header row."
   (potato--history-row-id-p (tabulated-list-get-id)))
+
+(defun potato--active-state-group (item)
+  "Classify active status ITEM into a deterministic dashboard group key.
+Order: `attention' (criteria check/review/gate-failed/conflict),
+`running' (running/investigating/live async op), `ready' (merge-ready),
+and `other' (remaining active states such as queued/resolved)."
+  (let ((id (plist-get item :id))
+        (kind (potato--normalize-kind (plist-get item :kind)))
+        (state (or (plist-get item :state) "queued"))
+        (appr (or (plist-get item :approved) "no")))
+    (cond
+     ((or (member state '("gate-failed" "conflict"))
+          (and (equal state "queued")
+               (not (equal kind "mission"))
+               (not (equal appr "yes"))))
+      'attention)
+     ((or (member state '("running" "investigating"))
+          (potato--active-op id))
+      'running)
+     ((equal state "ready")
+      'ready)
+     (t 'other))))
 
 (defun potato--filtered-items (items)
   "Filter ITEMS according to `potato--filter'."
@@ -3816,16 +3877,36 @@ Keeps text properties (faces); the last column is left untouched."
             (potato--check-cell item)
             (potato--next-cell item))))))
 
+(defun potato--section-header-entry (spec count)
+  "Build a styled active state-group divider row for SPEC with COUNT tickets."
+  (let* ((row-id (nth 1 spec))
+         (badge (nth 2 spec))
+         (title (nth 3 spec))
+         (hint (nth 4 spec))
+         (rule-prefix (propertize "── " 'face 'potato-section-rule))
+         (label (concat (propertize (format "%s (%d) " title count) 'face 'potato-section-header)
+                        (propertize (make-string 40 ?─) 'face 'potato-section-rule)))
+         (count-txt (format "%d ticket%s" count (if (= count 1) "" "s"))))
+    (list row-id
+          (potato--fit-row
+           (vector
+            (propertize (format "─ %s" badge) 'face 'potato-section-header)
+            (concat rule-prefix (propertize (make-string 12 ?─) 'face 'potato-section-rule))
+            label
+            (propertize count-txt 'face 'potato-section-header)
+            (propertize hint 'face 'potato-section-rule))))))
+
 (defun potato--history-header-entry (count)
-  "Build the collapsible closed/merged section header row for COUNT items."
+  "Build the collapsible closed/merged section header row for COUNT items.
+Includes a distinct double-line divider rule splitting the dashboard."
   (let* ((expanded potato--history-expanded)
          (glyph (if expanded "▾" "▸"))
-         (label (format "%s Closed & merged (%d)" glyph count))
-         (state-txt (if expanded "expanded" "collapsed"))
+         (label (format "%s Closed & merged (%d) %s" glyph count (make-string 24 ?═)))
+         (state-txt (format "═ %s" (if expanded "expanded" "collapsed")))
          (count-txt (format "%d ticket%s" count (if (= count 1) "" "s")))
          (hint (if expanded
-                   "RET/TAB collapse · edit or rerun below"
-                 "RET/TAB expand to edit or rerun")))
+                   "RET/SPC/O collapse · edit or rerun below"
+                 "RET/SPC/O expand to edit or rerun")))
     (list potato--history-row-id
           (potato--fit-row
            (vector
@@ -3837,18 +3918,63 @@ Keeps text properties (faces); the last column is left untouched."
 
 (defun potato--entries-from-items (items)
   "Build 5-column `tabulated-list-entries' from parsed status ITEMS.
-In the default `active' view, appends a collapsible closed/merged section
-header whenever closed or merged tickets exist."
-  (let ((rows (mapcar #'potato--item-entry (potato--filtered-items items))))
-    (if (eq potato--filter 'active)
-        (let ((history (potato--history-items items)))
-          (if history
-              (append rows
-                      (list (potato--history-header-entry (length history)))
-                      (when potato--history-expanded
-                        (mapcar #'potato--item-entry history)))
-            rows))
-      rows)))
+In the default `active' view, groups active tickets into deterministic
+state sections with styled divider headers (omitting empty groups) and
+appends the collapsible `OLD' closed/merged section with its own rule."
+  (if (eq potato--filter 'active)
+      (let* ((active (potato--filtered-items items))
+             (history (potato--history-items items))
+             (grouped nil))
+        (dolist (spec potato--section-groups)
+          (let* ((gkey (car spec))
+                 (bucket (seq-filter (lambda (it)
+                                       (eq (potato--active-state-group it) gkey))
+                                     active)))
+            (when bucket
+              (setq grouped
+                    (append grouped
+                            (list (potato--section-header-entry spec (length bucket)))
+                            (mapcar #'potato--item-entry bucket))))))
+        (if history
+            (append grouped
+                    (list (potato--history-header-entry (length history)))
+                    (when potato--history-expanded
+                      (mapcar #'potato--item-entry history)))
+          grouped))
+    (mapcar #'potato--item-entry (potato--filtered-items items))))
+
+(defun potato--section-positions ()
+  "Return sorted buffer positions of all section header rows in this dashboard."
+  (let (positions)
+    (save-excursion
+      (goto-char (point-min))
+      (while (not (eobp))
+        (when (potato--section-row-id-p (tabulated-list-get-id))
+          (push (line-beginning-position) positions))
+        (forward-line 1)))
+    (nreverse positions)))
+
+(defun potato-next-section ()
+  "Move point to the next dashboard section header without toggling `OLD'."
+  (interactive)
+  (let ((positions (potato--section-positions)))
+    (if (null positions)
+        (message "potato: no sections in current view")
+      (let* ((here (line-beginning-position))
+             (next (or (seq-find (lambda (pos) (> pos here)) positions)
+                       (car positions))))
+        (goto-char next)))))
+
+(defun potato-prev-section ()
+  "Move point to the previous dashboard section header without toggling `OLD'."
+  (interactive)
+  (let ((positions (potato--section-positions)))
+    (if (null positions)
+        (message "potato: no sections in current view")
+      (let* ((here (line-beginning-position))
+             (prev (or (car (last (seq-filter (lambda (pos) (< pos here)) positions)))
+                       (car (last positions)))))
+        (goto-char prev)))))
 
 (defun potato-toggle-history ()
   "Toggle expansion of the collapsible closed/merged tickets section."
@@ -3928,7 +4054,9 @@ or when no agent is configured."
   (let ((id (tabulated-list-get-id)))
     (cond
      ((potato--history-row-id-p id)
-      (user-error "Closed/merged history header: press RET, TAB, or SPC to toggle"))
+      (user-error "Closed/merged history header: press RET, SPC, or O to toggle"))
+     ((potato--section-divider-id-p id)
+      (user-error "Section divider: move to a ticket row or press TAB to jump sections"))
      ((stringp id) id)
      ((null tabulated-list-entries)
       (user-error "No tickets available in this view"))
@@ -5676,8 +5804,11 @@ With prefix argument BROWSE, open the rules.d directory in dired instead."
     (define-key map (kbd "Y") #'potato-pr-sync)
     (define-key map (kbd "S") #'potato-spec-dispatch)
     (define-key map (kbd "RET") #'potato-open-ticket)
-    (define-key map (kbd "TAB") #'potato-toggle-history)
-    (define-key map (kbd "<tab>") #'potato-toggle-history)
+    (define-key map (kbd "TAB") #'potato-next-section)
+    (define-key map (kbd "<tab>") #'potato-next-section)
+    (define-key map (kbd "<backtab>") #'potato-prev-section)
+    (define-key map (kbd "S-TAB") #'potato-prev-section)
+    (define-key map (kbd "O") #'potato-toggle-history)
     (define-key map (kbd "a") #'potato-toggle-approve)
     (define-key map (kbd "c") #'potato-refine-ticket)
     (define-key map (kbd "r") #'potato-run-ticket)
