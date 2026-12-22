@@ -2519,6 +2519,9 @@ resume command of the ticket's agent from profiles.conf."
 (defvar-local potato--delivery "local"
   "Delivery mode for this repository: \"local\" or \"pr\".")
 
+(defvar-local potato--adopted t
+  "Non-nil when the dashboard repository has been adopted by potato.")
+
 (defun potato--dashboard-buffer-name (root)
   "Return the dashboard buffer name for repository ROOT.
 Disambiguates with the parent directory if another dashboard with the
@@ -2739,13 +2742,15 @@ Each plist has :id :state :approved :agent :attempts :branch :session-id
 
 (defun potato--header-text ()
   "Return the one-line header with repo info, status counts, filter and keys."
-  (let* ((repo (propertize (concat (or potato--repo-label "") "  ") 'face 'bold))
+  (let* ((adopt-warn (if potato--adopted ""
+                       (propertize "[NOT ADOPTED: run potato-adopt-repo (A)]  " 'face 'warning)))
+         (repo (propertize (concat (or potato--repo-label "") "  ") 'face 'bold))
          (counts (potato--summary-badges))
          (flt (if (eq potato--filter 'active) ""
                 (propertize (format "[filtro:%s]  " potato--filter) 'face 'font-lock-keyword-face)))
          (warn (concat (if potato--no-commits "[SIN COMMITS: haz commit primero]  " "")
                        (if potato--gate-approved "" "[GATE SIN APROBAR: e ver, G aprobar]  ")))
-         (txt (concat repo counts flt
+         (txt (concat adopt-warn repo counts flt
                       (propertize warn 'face 'warning)
                       (propertize potato--key-hint 'face 'font-lock-comment-face)))
          (width (max 10 (1- (window-width)))))
@@ -2769,9 +2774,13 @@ Each plist has :id :state :approved :agent :attempts :branch :session-id
          (branch (or (nth 1 info) "?"))
          (delivery (let ((d (nth 4 info)))
                      (if (member d '("pr" "local")) d "local")))
-         (delivery-label (if (equal delivery "pr") "github" "local")))
+         (delivery-label (if (equal delivery "pr") "github" "local"))
+         (adopted-field (nth 5 info)))
     (setq-local potato--no-commits (equal (nth 3 info) "no"))
     (setq-local potato--delivery delivery)
+    (setq-local potato--adopted
+                (not (and (stringp adopted-field)
+                          (equal (downcase (string-trim adopted-field)) "no"))))
     (setq-local potato--repo-label
                 (format "%s (%s) [%s] [%s]"
                         name branch (or potato--agent-label "?") delivery-label))
@@ -2830,7 +2839,8 @@ it is only marked stale and refreshed once it becomes visible again."
         (setq tabulated-list-entries (potato--entries-from-items items))
         (setq potato--gate-approved (member (downcase gate) '("yes" "true" "")))
         (potato--apply-repo-info (split-string (string-trim (or (nth 1 parts) "")) "\t"))
-        (potato--print-keeping-position)))
+        (potato--print-keeping-position)
+        (force-mode-line-update)))
     (potato--sync-timer)))
 
 (defun potato--on-window-change (frame)
@@ -3650,6 +3660,7 @@ notification includes the resulting ticket state."
     (setq potato--root root)
     (setq potato--pdir (potato--potato-dir root))
     (setq default-directory root)
+    (setq potato--last-raw nil)
     (setq potato--gate-approved (potato--gate-approved-p root))
     (setq tabulated-list-entries (potato--entries root))
     (potato--update-header)
@@ -4700,7 +4711,7 @@ Two-phase ticket workflow (4 work types: FEAT, FIX, SPIKE, MISSION):
                                     Approve proposed criteria (hash-locked; edits reset approval)
   ticket-path <ticket>              Print the absolute path to a ticket file
   delete <ticket> [--force]         Delete a ticket: file, state, logs, prompts, reviews, worktree, branch
-  repo-info                         Print repo name, branch, path, has_commits, and delivery mode (TSV)
+  repo-info                         Print repo name, branch, path, has_commits, delivery mode, and adopted status (TSV)
   agents [--plain]                  List AI adapters (repo, ~/.config/potato/agents.conf, shipped agents.conf)
   agent [--agent X] [--field F]     Show the resolved agent and its profile (integration, skills, resume, renderer)
   set-agent <name> [--repo]         Persist the agent in ~/.config/potato/config (or repo default_agent)
@@ -4833,10 +4844,13 @@ require_repo() {
 
 load_repo_config() {
   local conf=""
+  REPO_ADOPTED="no"
   if [[ -f "$CONFIG_FILE" ]]; then
     conf="$CONFIG_FILE"
+    REPO_ADOPTED="yes"
   elif [[ -f "$REPO_ROOT/factory.conf" ]]; then
     conf="$REPO_ROOT/factory.conf"
+    REPO_ADOPTED="yes"
   fi
 
   REPO_LANG="$(kv_get "$conf" language "generic")"
@@ -6439,12 +6453,12 @@ cmd_delete() {
   info "Deleted ticket $id (ticket file, state, logs, prompts, reviews, worktree and branch)."
 }
 
-# factory repo-info: name<TAB>branch<TAB>path<TAB>has_commits(yes|no)<TAB>delivery(local|pr)
+# factory repo-info: name<TAB>branch<TAB>path<TAB>has_commits(yes|no)<TAB>delivery(local|pr)<TAB>adopted(yes|no)
 cmd_repo_info() {
   require_repo
   local branch
   branch="$(git -C "$REPO_ROOT" symbolic-ref --short -q HEAD || git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo "?")"
-  printf '%s\t%s\t%s\t%s\t%s\n' "$(basename "$REPO_ROOT")" "$branch" "$REPO_ROOT" "$(has_commits && echo yes || echo no)" "${REPO_DELIVERY:-local}"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(basename "$REPO_ROOT")" "$branch" "$REPO_ROOT" "$(has_commits && echo yes || echo no)" "${REPO_DELIVERY:-local}" "${REPO_ADOPTED:-no}"
 }
 
 # Resolve the try command for worktree WT: repo config try_cmd, else detect
