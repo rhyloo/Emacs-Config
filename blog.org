@@ -2420,8 +2420,10 @@ transient help menu (=potato--transient-menu=, up to 20 essential single-key
 actions, fitting within 100 columns) organized into four workflow-ordered
 sections: *Operation Modes / Create* (documenting =MISSION=, =SPIKE=, =FEAT=,
 and =FIX= with their purpose and workflow stages), *Workflow*, *Inspect &
-Deliver*, and *Dashboard Controls*. Secondary commands remain bound directly
-in =potato-mode-map= (and Spec Kit lives under =S= / =potato-spec-menu=).
+Deliver*, and *Dashboard Controls*. Secondary commands remain bound directly in =potato-mode-map= and are
+discoverable from =potato--advanced-menu= (reachable via =+= from =?= or
+directly in the dashboard; Spec Kit lives under =S= / =potato-spec-menu=,
+and repo auto-setup under =U= / =potato-setup-repo=).
 When =transient= is unavailable, =?= falls back to displaying the one-line
 English =potato--key-hint= summary in the echo area.
 
@@ -6027,6 +6029,48 @@ With prefix argument BROWSE, open the rules.d directory in dired instead."
       ("p" "Plan feature" potato-spec-plan)
       ("t" "Generate tasks" potato-spec-tasks)
       ("T" "Convert tasks -> tickets" potato-spec-to-tickets)]])
+  (transient-define-prefix potato--advanced-menu ()
+    "Secondary help menu for potato-phy covering all remaining dashboard commands."
+    [["System & SDD"
+      :pad-keys t
+      ("E" "Open SYSTEM.md" potato-open-system-doc)
+      ("S" "Spec Kit sub-menu" potato-spec-menu)
+      ("L" "Learn from ticket" potato-learn-from-ticket)
+      ("u" "Add repo rule" potato-add-rule)]
+     ["Workflow & Effort"
+      :pad-keys t
+      ("c"       "Refine criteria" potato-refine-ticket)
+      ("a"       "Toggle approve" potato-toggle-approve)
+      ("R"       "Run all queued" potato-run-all)
+      ("W"       "Cycle effort" potato-cycle-effort)
+      ("C-c p e" "Ticket effort" potato-set-ticket-effort)
+      ("O"       "Toggle history" potato-toggle-history)
+      ("TAB"     "Next section" potato-next-section)
+      ("S-TAB"   "Prev section" potato-prev-section)]]
+    [["Inspect & Verify"
+      :pad-keys t
+      ("s" "Open session" potato-open-session)
+      ("v" "Review ticket" potato-review-ticket)
+      ("V" "Verify runtime" potato-verify-runtime)
+      ("X" "Mutate ticket" potato-mutate-ticket)
+      ("T" "Browse worktree" potato-browse-worktree)
+      ("y" "Toggle try mode" potato-toggle-try-required)]
+     ["Gate, GitHub & Repo"
+      :pad-keys t
+      ("e" "Open gate" potato-open-gate)
+      ("D" "Draft gate" potato-gate-draft)
+      ("G" "Approve gate" potato-toggle-approve-gate)
+      ("H" "Import GH issue" potato-gh-import)
+      ("Y" "Sync PR status" potato-pr-sync)
+      ("U" "Setup repo" potato-setup-repo)
+      ("A" "Adopt repo" potato-adopt-repo)
+      ("I" "Init project" potato-init-project)
+      ("M" "Migrate repo" potato-migrate-repo)]]
+    (interactive)
+    (transient-setup 'potato--advanced-menu)
+    (let ((map (bound-and-true-p transient--transient-map)))
+      (when (keymapp map)
+        (define-key map (kbd "q") #'transient-quit-one))))
   (transient-define-prefix potato--transient-menu ()
     "Workflow-ordered help menu for potato-phy covering all four operation modes."
     ["Operation Modes / Create"
@@ -6040,8 +6084,7 @@ With prefix argument BROWSE, open the rules.d directory in dired instead."
       ("SPC" "Next recommended step" potato-next-step)
       ("r"   "Run agent / probe" potato-run-ticket)
       ("P"   "Promote mission/spike" potato-promote-ticket)
-      ("C"   "Close without merge" potato-close-ticket)
-      ("S"   "Spec Kit sub-menu" potato-spec-menu)]
+      ("C"   "Close without merge" potato-close-ticket)]
      ["Inspect & Deliver"
       :pad-keys t
       ("RET" "Detail panel (TAB/1-5)" potato-open-ticket)
@@ -6056,12 +6099,21 @@ With prefix argument BROWSE, open the rules.d directory in dired instead."
       ("w" "Switch agent" potato-set-agent)
       ("o" "Switch repo" potato-switch-repo)
       ("k" "Delete ticket" potato-delete-ticket)
-      ("Q" "Close detail panel" potato-close-panel)]]
+      ("Q" "Close detail panel" potato-close-panel)
+      ("+" "More commands..." potato--advanced-menu)]]
     (interactive)
     (transient-setup 'potato--transient-menu)
     (let ((map (bound-and-true-p transient--transient-map)))
       (when (keymapp map)
         (define-key map (kbd "q") #'transient-quit-one)))))
+
+(defun potato-advanced-dispatch ()
+  "Open the secondary help menu, or show the key summary in the echo area."
+  (interactive)
+  (require 'transient nil t)
+  (if (fboundp 'potato--advanced-menu)
+      (call-interactively #'potato--advanced-menu)
+    (message "%s" potato--key-hint)))
 
 (defun potato-spec-dispatch ()
   "Open the Spec Kit transient menu, or prompt for a Spec Kit phase."
@@ -6132,7 +6184,7 @@ With prefix argument BROWSE, open the rules.d directory in dired instead."
     (define-key map (kbd "G") #'potato-toggle-approve-gate)
     (define-key map (kbd "I") #'potato-init-project)
     (define-key map (kbd "A") #'potato-adopt-repo)
-    (define-key map (kbd "S") #'potato-setup-repo)
+    (define-key map (kbd "U") #'potato-setup-repo)
     (define-key map (kbd "w") #'potato-set-agent)
     (define-key map (kbd "W") #'potato-cycle-effort)
     (define-key map (kbd "k") #'potato-delete-ticket)
@@ -6143,6 +6195,7 @@ With prefix argument BROWSE, open the rules.d directory in dired instead."
     (define-key map (kbd "M") #'potato-migrate-repo)
     (define-key map (kbd "/") #'potato-cycle-filter)
     (define-key map (kbd "?") #'potato-menu)
+    (define-key map (kbd "+") #'potato-advanced-dispatch)
     (define-key map (kbd "Q") #'potato-close-panel)
     (define-key map (kbd "C-c p e") #'potato-set-ticket-effort)
     (define-key map (kbd "C-c p q") #'potato-close-panel)
@@ -7838,6 +7891,8 @@ cmd_fix() {
 resolve_system_doc() {
   if [[ -f "$REPO_ROOT/SYSTEM.md" ]]; then
     printf '%s\n' "$REPO_ROOT/SYSTEM.md"
+  elif [[ -f "$REPO_ROOT/system.md" ]]; then
+    printf '%s\n' "$REPO_ROOT/system.md"
   elif [[ -f "$POTATO_DIR/system.md" ]]; then
     printf '%s\n' "$POTATO_DIR/system.md"
   fi
@@ -10341,10 +10396,22 @@ run_spec_skill() {
   local session_id
   session_id="$(gen_uuid)"
 
+  local sys_doc=""
+  case "$phase" in
+    specify|clarify|plan|tasks)
+      sys_doc="$(resolve_system_doc || true)"
+      ;;
+  esac
+
   {
     printf '=== POTATO-PHY SPEC-KIT HEADLESS RUN (%s) ===\n' "$phase"
     printf 'Write all specification artifacts IN ENGLISH directly into .specify/ or specs/.\n'
     printf 'Do NOT run git commit, git checkout, or create git branches — potato-phy manages git separately.\n\n'
+    if [[ -n "$sys_doc" && -f "$sys_doc" ]]; then
+      printf '=== SYSTEM & TESTBENCH (%s) ===\n' "$sys_doc"
+      head -n 220 "$sys_doc"
+      printf '\n\n'
+    fi
     if [[ -n "$skill_file" ]]; then
       printf '(Spec Kit instructions loaded from %s)\n\n' "${skill_file#"$REPO_ROOT"/}"
       python3 - "$skill_file" "$args_text" <<'PYEOF'

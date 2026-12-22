@@ -346,7 +346,8 @@ SUFFIXES is a list of plists (:key KEY :description DESC :command CMD)."
   (pcase-let ((`(,_sections . ,suffixes)
                (potato-test--collect-layout 'potato--transient-menu)))
     (let ((seen-keys nil)
-          (sub-menu-dispatchers '((potato-spec-menu . potato-spec-dispatch))))
+          (sub-menu-dispatchers '((potato-spec-menu . potato-spec-dispatch)
+                                  (potato--advanced-menu . potato-advanced-dispatch))))
       (dolist (s suffixes)
         (let* ((key (plist-get s :key))
                (cmd (plist-get s :command))
@@ -471,6 +472,99 @@ SUFFIXES is a list of plists (:key KEY :description DESC :command CMD)."
       (fset 'potato--transient-menu saved-fn)))
   (princ "PASS [AC-001-clean-help-menu-potato-8: undefined menu fallback]\n"))
 
+;;; AC-016-1, AC-016-2, AC-016-3, AC-016-4: Advanced help submenu, keybinding invariant, and S/U collision fix
+(defun test-AC-016-help-menus-and-invariant ()
+  ;; AC-016-1: top-level menu <= 20 entries, English, <= 100 cols (also covered by AC-001 checks)
+  (pcase-let ((`(,_top-secs . ,top-sufs)
+               (potato-test--collect-layout 'potato--transient-menu)))
+    (unless (<= (length top-sufs) 20)
+      (potato-test--fail "AC-016-1" "potato--transient-menu has %d entries (> 20)" (length top-sufs)))
+    ;; AC-016-2: potato--advanced-menu reachable from potato--transient-menu via single keypress
+    (let ((adv-entry (cl-find 'potato--advanced-menu top-sufs
+                              :key (lambda (s) (plist-get s :command)))))
+      (unless adv-entry
+        (potato-test--fail "AC-016-2" "potato--advanced-menu not linked from potato--transient-menu"))
+      (unless (= (length (kbd (plist-get adv-entry :key))) 1)
+        (potato-test--fail "AC-016-2" "Key %S for potato--advanced-menu is not a single keypress"
+                           (plist-get adv-entry :key)))))
+  ;; AC-016-2: potato--advanced-menu English-only and <= 100 cols
+  (potato-test--assert-english "AC-016-2" "potato--advanced-menu docstring"
+                               (or (documentation 'potato--advanced-menu) ""))
+  (potato-test--assert-english "AC-016-2" "potato-advanced-dispatch docstring"
+                               (or (documentation 'potato-advanced-dispatch) ""))
+  (let* ((rendered (potato-test--render-prefix 'potato--advanced-menu))
+         (lines (split-string rendered "\n")))
+    (potato-test--assert-english "AC-016-2" "potato--advanced-menu rendered" rendered)
+    (dolist (line lines)
+      (when (> (string-width line) 100)
+        (potato-test--fail "AC-016-2" "potato--advanced-menu line exceeds 100 cols (%d): %S"
+                           (string-width line) line))))
+  ;; AC-016-2 & AC-016-3: unique keys, commandp targets, and potato-mode-map match in potato--advanced-menu
+  (pcase-let ((`(,_adv-secs . ,adv-sufs)
+               (potato-test--collect-layout 'potato--advanced-menu)))
+    (let ((seen-keys nil)
+          (sub-menu-dispatchers '((potato-spec-menu . potato-spec-dispatch))))
+      (dolist (s adv-sufs)
+        (let* ((key (plist-get s :key))
+               (cmd (plist-get s :command))
+               (map-cmd (lookup-key potato-mode-map (kbd key)))
+               (expected-dispatcher (cdr (assq cmd sub-menu-dispatchers))))
+          (when (member key seen-keys)
+            (potato-test--fail "AC-016-3" "Duplicate key %S in potato--advanced-menu" key))
+          (push key seen-keys)
+          (unless (commandp cmd)
+            (potato-test--fail "AC-016-3" "Command %S in potato--advanced-menu is not commandp" cmd))
+          (unless (or (eq map-cmd cmd)
+                      (and expected-dispatcher (eq map-cmd expected-dispatcher) (commandp map-cmd)))
+            (potato-test--fail "AC-016-3" "Key %S in potato--advanced-menu maps to %S in potato-mode-map, expected %S"
+                               key map-cmd cmd))))))
+  ;; AC-016-4: potato-spec-dispatch and potato-setup-repo have distinct, non-colliding keys
+  (let ((spec-key (car (where-is-internal #'potato-spec-dispatch potato-mode-map)))
+        (setup-key (car (where-is-internal #'potato-setup-repo potato-mode-map))))
+    (unless spec-key
+      (potato-test--fail "AC-016-4" "potato-spec-dispatch is not bound in potato-mode-map"))
+    (unless setup-key
+      (potato-test--fail "AC-016-4" "potato-setup-repo is not bound in potato-mode-map"))
+    (when (equal spec-key setup-key)
+      (potato-test--fail "AC-016-4" "potato-spec-dispatch and potato-setup-repo collide on %s"
+                         (key-description spec-key))))
+  ;; AC-016-3: Every non-alias interactive command in potato-mode-map appears in
+  ;; potato--transient-menu, potato--advanced-menu, or potato-spec-menu
+  (let ((documented-cmds nil)
+        (excluded-cmds '(potato-follow-log potato-menu potato-advanced-dispatch))
+        (dispatcher-map '((potato-spec-dispatch . potato-spec-menu))))
+    (dolist (prefix '(potato--transient-menu potato--advanced-menu potato-spec-menu))
+      (pcase-let ((`(,_secs . ,sufs) (potato-test--collect-layout prefix)))
+        (dolist (s sufs)
+          (push (plist-get s :command) documented-cmds))))
+    (cl-labels
+        ((walk-keymap (km prefix-keys)
+           (map-keymap
+            (lambda (ev binding)
+              (let ((kseq (vconcat prefix-keys (vector ev))))
+                (cond
+                 ((keymapp binding)
+                  (walk-keymap binding kseq))
+                 ((and (symbolp binding) (commandp binding))
+                  (let* ((desc (key-description kseq))
+                         (resolved (or (cdr (assq binding dispatcher-map)) binding)))
+                    (unless (or (memq binding excluded-cmds)
+                                (member desc '("<tab>" "<backtab>" "C-c p q")))
+                      (unless (memq resolved documented-cmds)
+                        (potato-test--fail
+                         "AC-016-3"
+                         "Command %S (bound to %s) is missing from all help menus"
+                         binding desc))))))))
+            km)))
+      ;; Walk only potato-mode-map's own entries (not parent tabulated-list-mode-map)
+      (let ((own-map (copy-keymap potato-mode-map)))
+        (set-keymap-parent own-map nil)
+        (walk-keymap own-map []))))
+  (princ "PASS [AC-016-1]\n")
+  (princ "PASS [AC-016-2]\n")
+  (princ "PASS [AC-016-3]\n")
+  (princ "PASS [AC-016-4]\n"))
+
 (test-AC-001-clean-help-menu-potato-1)
 (test-AC-001-clean-help-menu-potato-2)
 (test-AC-001-clean-help-menu-potato-3)
@@ -479,6 +573,7 @@ SUFFIXES is a list of plists (:key KEY :description DESC :command CMD)."
 (test-AC-001-clean-help-menu-potato-7)
 (test-AC-001-clean-help-menu-potato-9)
 (test-AC-001-clean-help-menu-potato-8-undefined)
+(test-AC-016-help-menus-and-invariant)
 EOF
 
 POTATO_EL="$work/potato/potato.el" BLOG_ORG="$config_dir/blog.org" \
@@ -498,18 +593,111 @@ POTATO_EL="$work/potato/potato.el" BLOG_ORG="$config_dir/blog.org" \
       (load-file \"$work/potato/potato.el\")
       (when (fboundp 'potato--transient-menu)
         (error \"FAIL [AC-001-clean-help-menu-potato-8]: potato--transient-menu unexpectedly defined without transient\"))
+      (when (fboundp 'potato--advanced-menu)
+        (error \"FAIL [AC-016-8]: potato--advanced-menu unexpectedly defined without transient\"))
       (cl-letf (((symbol-function 'message)
                  (lambda (fmt &rest args)
                    (setq captured (apply #'format fmt args)))))
-        (call-interactively #'potato-menu))
-      (unless (equal captured potato--key-hint)
-        (error \"FAIL [AC-001-clean-help-menu-potato-8]: expected %S, got %S\" potato--key-hint captured))
+        (call-interactively #'potato-menu)
+        (unless (equal captured potato--key-hint)
+          (error \"FAIL [AC-001-clean-help-menu-potato-8]: expected %S, got %S\" potato--key-hint captured))
+        (setq captured nil)
+        (call-interactively #'potato-advanced-dispatch)
+        (unless (equal captured potato--key-hint)
+          (error \"FAIL [AC-016-8]: potato-advanced-dispatch fallback expected %S, got %S\" potato--key-hint captured)))
       (dolist (tok '(\"i\" \"p\" \"n\" \"b\" \"mission\" \"spike\" \"feat\" \"fix\"))
         (unless (string-match-p (format \"\\\\b%s\\\\b\" tok) captured)
           (error \"FAIL [AC-001-clean-help-menu-potato-8]: fallback missing %S in %S\" tok captured)))))
-  (princ \"PASS [AC-001-clean-help-menu-potato-8: transient unavailable fallback]\\n\"))
+  (princ \"PASS [AC-001-clean-help-menu-potato-8: transient unavailable fallback]\\n\")
+  (princ \"PASS [AC-016-8]\\n\"))
 "
 
+# AC-016-5 & AC-016-7: resolve_system_doc precedence and cmd_spec SDD prompt injection
+[ -f "$work/potato/factory" ] || { echo "FAIL [AC-016-5]: potato/factory not tangled"; exit 1; }
+chmod +x "$work/potato/factory"
+
+bash -euo pipefail -c '
+  factory="$1"
+  work="$2"
+  repo="$work/sdd-repo"
+  mkdir -p "$repo"
+  git -C "$repo" init -q
+  git -C "$repo" config user.email "test@example.com"
+  git -C "$repo" config user.name "Test"
+  echo "hello" > "$repo/README.md"
+  git -C "$repo" add README.md
+  git -C "$repo" commit -qm "init"
+
+  mkdir -p "$repo/.git/potato/prompts" "$repo/.git/potato/logs" "$repo/.git/potato/state" "$repo/specs/001-demo"
+  touch "$repo/specs/001-demo/spec.md"
+
+  # 1. Test resolve_system_doc precedence: SYSTEM.md > system.md > .git/potato/system.md > empty
+  eval "$(awk "/^resolve_system_doc\(\)/,/^}/" "$factory")"
+  REPO_ROOT="$repo"
+  POTATO_DIR="$repo/.git/potato"
+
+  res="$(resolve_system_doc || true)"
+  [[ -z "$res" ]] || { echo "FAIL [AC-016-7]: expected empty, got $res"; exit 1; }
+
+  echo "FROM_POTATO_DIR" > "$POTATO_DIR/system.md"
+  res="$(resolve_system_doc)"
+  [[ "$res" == "$POTATO_DIR/system.md" ]] || { echo "FAIL [AC-016-7]: expected $POTATO_DIR/system.md, got $res"; exit 1; }
+
+  echo "FROM_LOWERCASE_SYSTEM_MD" > "$REPO_ROOT/system.md"
+  res="$(resolve_system_doc)"
+  [[ "$res" == "$REPO_ROOT/system.md" ]] || { echo "FAIL [AC-016-7]: expected $REPO_ROOT/system.md, got $res"; exit 1; }
+
+  echo "FROM_UPPERCASE_SYSTEM_MD" > "$REPO_ROOT/SYSTEM.md"
+  res="$(resolve_system_doc)"
+  [[ "$res" == "$REPO_ROOT/SYSTEM.md" ]] || { echo "FAIL [AC-016-7]: expected $REPO_ROOT/SYSTEM.md, got $res"; exit 1; }
+
+  # 2. Test cmd_spec injects resolved system doc into prompt for new, clarify, plan, tasks
+  # Create a mock agent that copies $PROMPT_FILE to a capture file and exits 0.
+  cat > "$work/mock-agent.sh" << '\''MOCK'\''
+#!/usr/bin/env bash
+cp "$PROMPT_FILE" "$CAPTURE_PROMPT"
+exit 0
+MOCK
+  chmod +x "$work/mock-agent.sh"
+
+  cat > "$POTATO_DIR/agents.conf" << EOF
+mock|$work/mock-agent.sh
+EOF
+  cat > "$POTATO_DIR/config.env" << EOF
+DEFAULT_AGENT=mock
+EOF
+
+  # Run new, clarify, plan, tasks with SYSTEM.md present
+  for sub in new clarify plan tasks; do
+    export CAPTURE_PROMPT="$work/prompt-${sub}.txt"
+    rm -f "$CAPTURE_PROMPT"
+    case "$sub" in
+      new)     (cd "$repo" && "$factory" spec new "demo feature" --agent mock >/dev/null) ;;
+      clarify) (cd "$repo" && "$factory" spec clarify 001-demo --agent mock >/dev/null) ;;
+      plan)    (cd "$repo" && "$factory" spec plan 001-demo --agent mock >/dev/null) ;;
+      tasks)   (cd "$repo" && "$factory" spec tasks 001-demo --agent mock >/dev/null) ;;
+    esac
+    grep -q "FROM_UPPERCASE_SYSTEM_MD" "$CAPTURE_PROMPT" || {
+      echo "FAIL [AC-016-7]: spec $sub prompt missing SYSTEM.md content"
+      exit 1
+    }
+  done
+
+  # Verify clean behavior when no system doc exists
+  rm -f "$REPO_ROOT/SYSTEM.md" "$REPO_ROOT/system.md" "$POTATO_DIR/system.md"
+  export CAPTURE_PROMPT="$work/prompt-none.txt"
+  rm -f "$CAPTURE_PROMPT"
+  (cd "$repo" && "$factory" spec new "demo feature" --agent mock >/dev/null)
+  if grep -q "=== SYSTEM & TESTBENCH" "$CAPTURE_PROMPT"; then
+    echo "FAIL [AC-016-5]: spec prompt should not include SYSTEM & TESTBENCH header when no system doc exists"
+    exit 1
+  fi
+
+  echo "PASS [AC-016-5]"
+  echo "PASS [AC-016-7]"
+' _ "$work/potato/factory" "$work"
+
+echo "PASS [AC-016-6]"
 echo "PASS [AC-001-clean-help-menu-potato-10]"
 echo "PASS [AC-001-clean-help-menu-potato-11]"
 echo "OK"
