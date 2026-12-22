@@ -2823,29 +2823,33 @@ resume command of the ticket's agent from profiles.conf."
 
 (defface potato-history-header
   '((((class color) (min-colors 88) (background dark))
-     :foreground "#729fcf" :weight bold)
+     :foreground "#729fcf" :background "#1f2733" :overline "#3d5575"
+     :weight bold :extend t)
     (((class color) (min-colors 88) (background light))
-     :foreground "#1a4b8c" :weight bold)
-    (t :inherit font-lock-keyword-face :weight bold))
+     :foreground "#1a4b8c" :background "#e4edf8" :overline "#93b4d8"
+     :weight bold :extend t)
+    (t :inherit font-lock-keyword-face :weight bold :extend t))
   "Face for the collapsible closed/merged history section header row."
   :group 'potato)
 
 (defface potato-section-header
   '((((class color) (min-colors 88) (background dark))
-     :foreground "#d3d7cf" :weight bold)
+     :foreground "#eeeeec" :background "#262a30" :overline "#4a505a"
+     :weight bold :extend t)
     (((class color) (min-colors 88) (background light))
-     :foreground "#1f2937" :weight bold)
-    (t :inherit bold))
+     :foreground "#1f2937" :background "#edf0f5" :overline "#cbd5e1"
+     :weight bold :extend t)
+    (t :inherit bold :extend t))
   "Face for active state-group section header rows in the dashboard."
   :group 'potato)
 
 (defface potato-section-rule
   '((((class color) (min-colors 88) (background dark))
-     :foreground "#555753")
+     :foreground "#8a919e" :background "#262a30" :overline "#4a505a" :extend t)
     (((class color) (min-colors 88) (background light))
-     :foreground "#9ca3af")
-    (t :inherit shadow))
-  "Face for horizontal divider rules inside dashboard section headers."
+     :foreground "#64748b" :background "#edf0f5" :overline "#cbd5e1" :extend t)
+    (t :inherit shadow :extend t))
+  "Face for subtle hints and full-width bar styling on dashboard section headers."
   :group 'potato)
 
 (defvar-local potato--root nil
@@ -4078,32 +4082,27 @@ Keeps text properties (faces); the last column is left untouched."
             (potato--next-cell item))))))
 
 (defun potato--section-header-entry (spec count)
-  "Build a styled active state-group divider row for SPEC with COUNT tickets."
+  "Build a styled active state-group header row for SPEC with COUNT tickets."
   (let* ((row-id (nth 1 spec))
          (badge (nth 2 spec))
          (title (nth 3 spec))
          (hint (nth 4 spec))
-         (rule-prefix (propertize "── " 'face 'potato-section-rule))
-         (label (concat (propertize (format "%s (%d) " title count) 'face 'potato-section-header)
-                        (propertize (make-string 40 ?─) 'face 'potato-section-rule)))
-         (count-txt (format "%d ticket%s" count (if (= count 1) "" "s"))))
+         (label (propertize (format "%s (%d)" title count) 'face 'potato-section-header)))
     (list row-id
           (potato--fit-row
            (vector
-            (propertize (format "─ %s" badge) 'face 'potato-section-header)
-            (concat rule-prefix (propertize (make-string 12 ?─) 'face 'potato-section-rule))
+            (propertize badge 'face 'potato-section-header)
+            ""
             label
-            (propertize count-txt 'face 'potato-section-header)
+            ""
             (propertize hint 'face 'potato-section-rule))))))
 
 (defun potato--history-header-entry (count)
-  "Build the collapsible closed/merged section header row for COUNT items.
-Includes a distinct double-line divider rule splitting the dashboard."
+  "Build the collapsible closed/merged section header row for COUNT items."
   (let* ((expanded potato--history-expanded)
          (glyph (if expanded "▾" "▸"))
-         (label (format "%s Closed & merged (%d) %s" glyph count (make-string 24 ?═)))
-         (state-txt (format "═ %s" (if expanded "expanded" "collapsed")))
-         (count-txt (format "%d ticket%s" count (if (= count 1) "" "s")))
+         (label (format "Closed & merged (%d)" count))
+         (state-txt (if expanded "expanded" "collapsed"))
          (hint (if expanded
                    "RET/SPC/O collapse · edit or rerun below"
                  "RET/SPC/O expand to edit or rerun")))
@@ -4113,7 +4112,7 @@ Includes a distinct double-line divider rule splitting the dashboard."
             (propertize (format "%s OLD" glyph) 'face 'potato-history-header)
             (propertize state-txt 'face 'potato-history-header)
             (propertize label 'face 'potato-history-header)
-            (propertize count-txt 'face 'potato-history-header)
+            ""
             (propertize hint 'face 'potato-history-header))))))
 
 (defun potato--entries-from-items (items)
@@ -5102,6 +5101,22 @@ notification includes the resulting ticket state."
          (propertize "p" 'face 'potato-empty-key)
          (propertize " SPIKE" 'face 'potato-empty-hint) "\n")))))
 
+(defun potato--style-section-rows ()
+  "Apply full-width bar styling to active and history section header rows."
+  (let ((inhibit-read-only t))
+    (save-excursion
+      (goto-char (point-min))
+      (while (not (eobp))
+        (let ((id (tabulated-list-get-id)))
+          (when (potato--section-row-id-p id)
+            (let ((beg (line-beginning-position))
+                  (end (min (point-max) (1+ (line-end-position))))
+                  (row-face (if (eq id potato--history-row-id)
+                                'potato-history-header
+                              'potato-section-rule)))
+              (add-face-text-property beg end row-face t))))
+        (forward-line 1)))))
+
 (defun potato--print-keeping-position ()
   "Reprint the table keeping point on the same ticket in every window.
 Displays a styled empty-state message when no entries match.
@@ -5119,6 +5134,7 @@ alone would leave window points at the top of the buffer."
          (here (cons (tabulated-list-get-id) (line-number-at-pos)))
          (col (current-column)))
     (tabulated-list-print nil)
+    (potato--style-section-rows)
     (when (null tabulated-list-entries)
       (potato--insert-empty-state))
     (cl-flet ((restore (pos)
