@@ -4038,7 +4038,7 @@ none) when exit status is 0."
            :name (format "potato-%s" label)
            :buffer proc-buf
            :command cmd
-           :noquery t
+           :noquery nil
            :sentinel
            (lambda (proc _event)
              (when (memq (process-status proc) '(exit signal))
@@ -11647,6 +11647,7 @@ id state approved agent attempts/max branch session progress feature
 func_cov struct_cov title try
 """
 import hashlib
+import os
 import re
 import sys
 from pathlib import Path
@@ -11726,6 +11727,21 @@ def clean(s):
     return re.sub(r"[\t\r\n]", " ", s)
 
 
+def pid_alive(states, tid):
+    pf = states / (tid + ".lock") / "pid"
+    try:
+        pid = int(pf.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
 def main():
     tickets, states, default_max = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
     files = sorted(tickets.glob("*.org")) + sorted(tickets.glob("*.md"))
@@ -11744,17 +11760,24 @@ def main():
                 title = next((l.lstrip("#").strip() for l in lines if l.startswith("#")), "")
             title = title or tid
         state = st.get("STATE") or "queued"
+        interrupted = False
+        if state == "running" and not pid_alive(states, tid):
+            state = "queued"
+            interrupted = True
         agent = st.get("AGENT") or "-"
         attempts = st.get("ATTEMPTS", "0") or "0"
         max_r = st.get("MAX_RETRIES", default_max) or default_max
         branch = st.get("BRANCH", "factory/" + tid)
         session = st.get("SESSION_ID", "")
         last_ev = ""
-        lef = states / (tid + ".last_event")
-        if lef.is_file():
-            text = lef.read_text(encoding="utf-8", errors="replace")
-            first = text.split("\n", 1)[0] + ("\n" if "\n" in text else "")
-            last_ev = clean(first)[:44]  # same as: head -n1 | tr '\t\r\n' '   ' | cut -c1-44
+        if interrupted:
+            last_ev = "interrupted (re-run)"
+        else:
+            lef = states / (tid + ".last_event")
+            if lef.is_file():
+                text = lef.read_text(encoding="utf-8", errors="replace")
+                first = text.split("\n", 1)[0] + ("\n" if "\n" in text else "")
+                last_ev = clean(first)[:44]  # same as: head -n1 | tr '\t\r\n' '   ' | cut -c1-44
         progress = "%s/%s %s" % (attempts, max_r, last_ev) if last_ev else "%s/%s" % (attempts, max_r)
         feature = header(lines, "FEATURE") or "-"
         fcov = cov.get("FUNC_COV") or "-"
