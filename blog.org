@@ -9583,7 +9583,11 @@ cmd_run() {
         git -C "$worktree" commit --no-edit >> "$log_file" 2>&1
       elif [[ -n "$(git -C "$worktree" status --porcelain)" ]]; then
         git -C "$worktree" add -A
-        git -C "$worktree" commit -m "factory($id): $title" >> "$log_file" 2>&1
+        local short_id="${id%%-*}" subj
+        [[ "$short_id" =~ ^[0-9]+$ ]] || short_id="${id:0:12}"
+        subj="${kind:-feat}(${short_id}): ${title}"
+        (( ${#subj} > 72 )) && subj="${subj:0:69}..."
+        git -C "$worktree" commit -m "$subj" -m "Ticket: $id" >> "$log_file" 2>&1
       fi
       printf '[%s] GATE PASSED on attempt %d/%d.\n' "$(date -Iseconds)" "$attempt" "$max_retries" >> "$log_file"
       printf 'gate passed\n' > "$last_event_file"
@@ -10070,12 +10074,17 @@ cmd_merge() {
   fi
 
   # Step 3: Build rich merge commit message (title + task + approved criteria) — no ticket files committed!
-  local msg_file task_body criteria_body
+  local msg_file task_body criteria_body kind short_id subj
   msg_file="$(mktemp "$PROMPT_DIR/.merge-msg.XXXXXX")"
   task_body="$(extract_task_section "$ticket_file")"
   criteria_body="$(extract_criteria_section "$ticket_file")"
+  kind="$(get_org_header "$ticket_file" KIND)"
+  short_id="${id%%-*}"
+  [[ "$short_id" =~ ^[0-9]+$ ]] || short_id="${id:0:12}"
+  subj="${kind:-feat}(${short_id}): ${title}"
+  (( ${#subj} > 72 )) && subj="${subj:0:69}..."
   {
-    printf 'Merge %s: %s\n' "$branch" "$title"
+    printf '%s\n\nTicket: %s\n' "$subj" "$id"
     if [[ -n "$task_body" ]]; then
       printf '\nTask:\n%s\n' "$task_body"
     fi
