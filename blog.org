@@ -283,6 +283,33 @@ Here is configurations without package needed.
                  (direction . right)
                  (window-width . 60))))
 
+;; Ephemeral buffers open in a single reusable bottom drawer (~30% height)
+;; in full mode, or in the same window on the 600 px netbook (my/lite-p).
+;; Pressing `q' (quit-window) deletes the drawer when it was created for them.
+(defun my/display-buffer-reuse-drawer (buffer alist)
+  "Reuse an existing ephemeral bottom drawer window for BUFFER."
+  (when-let* ((w (seq-find (lambda (win) (window-parameter win 'my-drawer))
+                           (window-list nil 'no-mini))))
+    (let ((qr (window-parameter w 'quit-restore)))
+      (prog1 (window--display-buffer buffer w 'reuse alist)
+        (when (eq (car qr) 'window)
+          (set-window-prev-buffers w nil)
+          (set-window-parameter w 'quit-restore
+                                (list 'window (nth 1 qr) (nth 2 qr) buffer)))))))
+
+(let ((ephemeral-re
+       "\\`\\*\\(?:Help\\|[Cc]ompilation\\|Warnings\\|grep\\|Occur\\|Backtrace\\)\\*\\'"))
+  (add-to-list 'display-buffer-alist
+               (if my/lite-p
+                   `(,ephemeral-re
+                     (display-buffer-reuse-window display-buffer-same-window))
+                 `(,ephemeral-re
+                   (my/display-buffer-reuse-drawer
+                    display-buffer-reuse-window
+                    display-buffer-at-bottom)
+                   (window-height . 0.3)
+                   (window-parameters . ((my-drawer . t)))))))
+
 (defun my/shell-here (&optional dir)
   "Abrir un terminal ghostel en DIR, o shell-mode en modo ligero."
   (interactive)
