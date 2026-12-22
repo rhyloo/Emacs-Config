@@ -1201,16 +1201,34 @@ cat > "$work/run-tests.el" <<'EOF'
                               potato--section-other     "004-queued-ok" "007-resolved"
                               potato--history-section))
                      "AC-012-dsahboard-improve-2: unexpected grouped row order: %S" row-ids))
-      ;; AC-012-dsahboard-improve-1: divider rules styled with defined faces & OLD has its own ═ rule
+      ;; AC-012-dsahboard-improve-1: clean section headers without ASCII/box-drawing dash clutter,
+      ;; styled with full-width section faces & distinct OLD header bar.
       (let ((att-entry (assq 'potato--section-attention tabulated-list-entries))
             (old-entry (assq potato--history-row-id tabulated-list-entries)))
-        (test-assert (string-match-p "─" (aref (cadr att-entry) 2))
-                     "AC-012-dsahboard-improve-1: active section header has ─ rule")
+        (dotimes (i (length (cadr att-entry)))
+          (test-assert (not (string-match-p "[─═]" (aref (cadr att-entry) i)))
+                       "AC-012-dsahboard-improve-1: active section col %d must not contain dash rules" i))
+        (dotimes (i (length (cadr old-entry)))
+          (test-assert (not (string-match-p "[─═]" (aref (cadr old-entry) i)))
+                       "AC-012-dsahboard-improve-1: OLD section col %d must not contain dash rules" i))
         (test-assert (eq (get-text-property 0 'face (aref (cadr att-entry) 0))
                          'potato-section-header)
                      "AC-012-dsahboard-improve-1: active section uses potato-section-header")
-        (test-assert (string-match-p "═" (aref (cadr old-entry) 2))
-                     "AC-012-dsahboard-improve-1: OLD section has distinct ═ divider rule"))
+        (test-assert (eq (get-text-property 0 'face (aref (cadr old-entry) 0))
+                         'potato-history-header)
+                     "AC-012-dsahboard-improve-1: OLD section uses potato-history-header")
+        (test-assert (potato--goto-ticket 'potato--section-attention)
+                     "AC-012-dsahboard-improve-1: goto attention header")
+        (test-assert (let ((f (get-text-property (line-end-position) 'face)))
+                       (or (eq f 'potato-section-rule)
+                           (and (listp f) (memq 'potato-section-rule f))))
+                     "AC-012-dsahboard-improve-1: active section row styled full-width")
+        (test-assert (potato--goto-ticket potato--history-row-id)
+                     "AC-012-dsahboard-improve-1: goto OLD header")
+        (test-assert (let ((f (get-text-property (line-end-position) 'face)))
+                       (or (eq f 'potato-history-header)
+                           (and (listp f) (memq 'potato-history-header f))))
+                     "AC-012-dsahboard-improve-1: OLD section row styled full-width"))
       ;; AC-012-dsahboard-improve-4 & AC-012-dsahboard-improve-5:
       ;; Keymap binds TAB/<tab> to potato-next-section, <backtab>/S-TAB to potato-prev-section,
       ;; O to potato-toggle-history. TAB navigates sections without uncollapsing OLD!
