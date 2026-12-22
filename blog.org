@@ -2543,6 +2543,13 @@ first entry of agents.conf.  Switch it with `potato-set-agent'."
   '("auto" "low" "medium" "high" "xhigh" "max")
   "Supported reasoning effort levels for `potato-effort'.")
 
+(defcustom potato-model nil
+  "Optional model override passed to `factory' via POTATO_MODEL.
+When nil, `factory' resolves model_fast / model_strong per phase and attempt."
+  :type '(choice (const :tag "Use factory routing" nil)
+                 (string :tag "Model name"))
+  :group 'potato)
+
 (defcustom potato-effort nil
   "Reasoning effort override passed to `factory' via POTATO_EFFORT.
 When nil or \"auto\", read-only planning calls (refine, draft, learn)
@@ -3082,12 +3089,14 @@ Runs it through bash when the file lost its executable bit (copied installs)."
       (append (list "bash" exe) args))))
 
 (defun potato--process-environment ()
-  "Return `process-environment' with POTATO_AGENT and POTATO_EFFORT."
+  "Return `process-environment' with POTATO_AGENT, POTATO_EFFORT, POTATO_MODEL."
   (let ((env process-environment))
     (when (and potato-agent (not (string-empty-p potato-agent)))
       (setq env (cons (concat "POTATO_AGENT=" potato-agent) env)))
     (when (and potato-effort (not (string-empty-p potato-effort)))
       (setq env (cons (concat "POTATO_EFFORT=" potato-effort) env)))
+    (when (and potato-model (not (string-empty-p potato-model)))
+      (setq env (cons (concat "POTATO_MODEL=" potato-model) env)))
     env))
 
 (defun potato--call-sync (root &rest args)
@@ -6872,6 +6881,55 @@ get_default_effort() {
   printf '%s\n' "${r%%$'\t'*}"
 }
 
+# Resolve effective model for a phase and attempt (provider-agnostic via POTATO_MODEL):
+#   ticket #+MODEL: override > env POTATO_MODEL > repo/user model_fast (refine or run attempt 1)
+#   or model_strong (run attempt >= 2, mission, review) > empty (CLI default).
+resolve_model() {
+  local phase="${1:-}" attempt="${2:-1}" ticket_file="${3:-}"
+  if [[ -n "$ticket_file" && -f "$ticket_file" ]]; then
+    local tk_mod
+    tk_mod="$(get_org_header "$ticket_file" MODEL)"
+    if [[ -n "$tk_mod" && "${tk_mod,,}" != "auto" ]]; then
+      printf '%s\tticket override\n' "$tk_mod"; return 0
+    fi
+  fi
+  if [[ -n "${POTATO_MODEL:-}" && "${POTATO_MODEL,,}" != "auto" ]]; then
+    printf '%s\tenv POTATO_MODEL\n' "$POTATO_MODEL"; return 0
+  fi
+  local tier=""
+  case "$phase" in
+    refine|draft|learn|setup) tier="model_fast" ;;
+    run)
+      if [[ "$attempt" =~ ^[0-9]+$ ]] && (( attempt >= 2 )); then
+        tier="model_strong"
+      else
+        tier="model_fast"
+      fi
+      ;;
+    mission|review) tier="model_strong" ;;
+  esac
+  if [[ -n "$tier" ]]; then
+    local repo_mod="" user_mod=""
+    if [[ -n "${POTATO_DIR:-}" && -f "$POTATO_DIR/config" ]]; then
+      repo_mod="$(kv_get "$POTATO_DIR/config" "$tier" "")"
+    fi
+    if [[ -n "$repo_mod" && "${repo_mod,,}" != "auto" ]]; then
+      printf '%s\trepo %s\n' "$repo_mod" "$tier"; return 0
+    fi
+    user_mod="$(kv_get "$POTATO_USER_DIR/config" "$tier" "")"
+    if [[ -n "$user_mod" && "${user_mod,,}" != "auto" ]]; then
+      printf '%s\tuser %s\n' "$user_mod" "$tier"; return 0
+    fi
+  fi
+  printf '\tdefault\n'
+}
+
+get_default_model() {
+  local r
+  r="$(resolve_model "${1:-}" "${2:-1}" "${3:-}")"
+  printf '%s\n' "${r%%$'\t'*}"
+}
+
 # Per-agent profile table: name | integration | skills_dir | resume | renderer
 profiles_files() {
   local f
@@ -8195,7 +8253,8 @@ cmd_refine() {
     printf -- '- 2-4 concise bullets summarizing scope, files to touch, and explicit out-of-scope.\n\n'
     printf '* Next steps\n'
     printf '1. 3-5 concrete numbered implementation and verification steps (editable by the user before approving).\n'
-    printf '2. If the task needs more than 12 criteria, include a warning here recommending to split the ticket.\n\n'
+    printf '2. Cite exact target file paths and exact function/symbol/section names for every step touching existing code (or exact new file path + integration points) so implementation avoids wasteful exploration.\n'
+    printf '3. If the task needs more than 12 criteria, include a warning here recommending to split the ticket.\n\n'
     printf '* LLM criteria\n'
     printf 'Write 3-12 short, concrete, testable acceptance criteria as Org-mode checklist items (- [ ] ...), keeping each criterion concise (1-2 lines max, no essays):\n'
     printf -- '- Preserve any existing [AC-...] criterion IDs from * User Criteria / * My criteria, and give every [added] criterion a stable ID [AC-<ticket>-<n>].\n'
@@ -8230,10 +8289,12 @@ cmd_refine() {
     run_cmd="$oneshot"
     renderer="plain"
   fi
+  local model
+  model="$(get_default_model refine 1 "$ticket_file")"
   local raw_log="$LOG_DIR/${id}-refine.log"
   local rendered_log="$LOG_DIR/${id}-refine.stream.log"
   local last_event_file="$STATE_DIR/${id}.last_event"
-  printf '[refine] starting %s (effort=%s)\n' "$agent" "$effort" > "$last_event_file"
+  printf '[refine] starting %s (effort=%s%s)\n' "$agent" "$effort" "${model:+ model=$model}" > "$last_event_file"
   : > "$rendered_log"
 
   local before_status
@@ -8242,7 +8303,7 @@ cmd_refine() {
   local rc=0
   set +e
   (
-    printf '[%s] [refine] starting %s (effort=%s)\n' "$(date -Iseconds)" "$agent" "$effort"
+    printf '[%s] [refine] starting %s (effort=%s%s)\n' "$(date -Iseconds)" "$agent" "$effort" "${model:+ model=$model}"
     cd "$REPO_ROOT"
     export PROMPT_FILE="$prompt_file"
     export WORKTREE="$REPO_ROOT"
@@ -8251,6 +8312,7 @@ cmd_refine() {
     export SESSION_ID="$session_id"
     export MODE="refine"
     export POTATO_EFFORT="$effort"
+    export POTATO_MODEL="$model"
     export FACTORY_HOME="$FACTORY_HOME"
     export POTATO_DIR="$POTATO_DIR"
     bash -c "$run_cmd" < "$prompt_file" 2>&1
@@ -9245,11 +9307,13 @@ build_run_prompt() {
     printf '=== TICKET: %s ===\n\n' "$title"
     printf '* Task\n%s\n\n' "$task_body"
     if [[ -n "$next_steps_body" ]]; then
-      printf '* Next steps\n%s\n\n' "$next_steps_body"
+      printf '* Next steps\n%s\n' "$next_steps_body"
+      printf 'Start directly at the exact files and symbols cited in * Next steps above; avoid broad repository exploration.\n\n'
     fi
     printf '* Approved acceptance criteria\n%s\n' "$criteria_body"
     printf '\n=== FUNCTIONAL TRACEABILITY & VERIFICATION ===\n'
     printf 'Every criterion ID (AC-...) above MUST be referenced in at least one automated test (in a test function name or comment inside your test files). Missing IDs fail the verification gate.\n'
+    printf 'Prefer adding concise, focused tests to existing relevant test files rather than creating large new standalone test scripts for small tickets.\n'
     if grep -qsE 'hypothesis|fast-check|proptest' "$REPO_ROOT/pyproject.toml" "$REPO_ROOT/package.json" "$REPO_ROOT/web/package.json" "$REPO_ROOT/Cargo.toml" 2>/dev/null; then
       printf 'This repository supports property-based testing: include invariant property tests (e.g. @given / fc.property / proptest!) alongside unit tests for core logic.\n'
     fi
@@ -9396,8 +9460,10 @@ cmd_run() {
     local prompt_file="$PROMPT_DIR/${id}-attempt-${attempt}.txt"
     build_run_prompt "$ticket_file" "$attempt" "$last_gate_out" "$prompt_file" "$conflict_files"
 
-    printf '\n[%s] --- ATTEMPT %d/%d (agent=%s session=%s) ---\n' \
-      "$(date -Iseconds)" "$attempt" "$max_retries" "$agent" "$session_id" >> "$log_file"
+    local run_model
+    run_model="$(get_default_model run "$attempt" "$ticket_file")"
+    printf '\n[%s] --- ATTEMPT %d/%d (agent=%s%s session=%s) ---\n' \
+      "$(date -Iseconds)" "$attempt" "$max_retries" "$agent" "${run_model:+ model=$run_model}" "$session_id" >> "$log_file"
 
     local agent_rc=0
     set +e
@@ -9410,6 +9476,7 @@ cmd_run() {
       export SESSION_ID="$session_id"
       export MODE="run"
       export POTATO_EFFORT="$(get_default_effort run "$ticket_file")"
+      export POTATO_MODEL="$run_model"
       export FACTORY_HOME="$FACTORY_HOME"
       export POTATO_DIR="$POTATO_DIR"
       bash -c "$agent_cmd" < "$prompt_file" 2>&1
@@ -9438,7 +9505,11 @@ cmd_run() {
       bash -c "$REPO_CHECK_CMD"
     ) > "$last_gate_out" 2>&1 || gate_rc=$?
 
-    cat "$last_gate_out" >> "$log_file"
+    if [[ "$gate_rc" -eq 0 ]]; then
+      printf '[%s] [gate] PASS (%s)\n' "$(date -Iseconds)" "$REPO_CHECK_CMD" >> "$log_file"
+    else
+      cat "$last_gate_out" >> "$log_file"
+    fi
 
     if [[ "$gate_rc" -eq 0 ]]; then
       local rules_out
@@ -12905,24 +12976,25 @@ command and log renderer.
 #   $SESSION_ID    UUID generated per ticket+attempt (for --session-id / --resume)
 #   $MODE          "run", "review", or "draft"
 #   $POTATO_EFFORT Optional reasoning effort override ("auto", "low", "medium", "high", "xhigh", "max")
+#   $POTATO_MODEL  Optional model override (resolved from #+MODEL:, model_fast, or model_strong)
 #   $FACTORY_HOME  Directory where potato-phy lives
 
 # Default adapter: Antigravity CLI (agy)
 # Uses --mode plan in read-only phases (refine/review/draft/mission/learn) and --mode auto for implementation/spec runs.
 # Uses --effort low in fast/routine phases (refine/run/merge/draft/learn) unless overridden via POTATO_EFFORT.
-agy | agy -p "$(cat "$PROMPT_FILE")" $(case "${MODE:-}" in refine|review|draft|setup|mission|learn) echo "--mode plan";; *) echo "--mode auto --disable-slash-commands";; esac) $(e="${POTATO_EFFORT:-}"; if [ -n "$e" ] && [ "$e" != auto ]; then echo "--effort $e"; elif [[ " refine run merge draft setup learn " == *" ${MODE:-} "* ]]; then echo "--effort low"; fi) --output-format stream-json
+agy | agy -p "$(cat "$PROMPT_FILE")" $(case "${MODE:-}" in refine|review|draft|setup|mission|learn) echo "--mode plan";; *) echo "--mode auto --disable-slash-commands";; esac) $(e="${POTATO_EFFORT:-}"; if [ -n "$e" ] && [ "$e" != auto ]; then echo "--effort $e"; elif [[ " refine run merge draft setup learn " == *" ${MODE:-} "* ]]; then echo "--effort low"; fi) ${POTATO_MODEL:+--model} ${POTATO_MODEL:+"$POTATO_MODEL"} --output-format stream-json
 
 # Alternative: Grok Build CLI (docs.grok.com/build/overview)
-grok | grok -p "$(cat "$PROMPT_FILE")" --always-approve --output-format stream-json --session-id "$SESSION_ID"
+grok | grok -p "$(cat "$PROMPT_FILE")" ${POTATO_MODEL:+--model} ${POTATO_MODEL:+"$POTATO_MODEL"} --always-approve --output-format stream-json --session-id "$SESSION_ID"
 
 # Alternative: Cursor CLI (current binary: agent; legacy name: cursor-agent)
 # Status: untested live.
 cursor | agent -p "$(cat "$PROMPT_FILE")"
 
 # Optional / untested live:
-claude | claude -p "$(cat "$PROMPT_FILE")" --permission-mode acceptEdits
-gemini | gemini -p "$(cat "$PROMPT_FILE")"
-codex | codex exec "$(cat "$PROMPT_FILE")"
+claude | claude -p "$(cat "$PROMPT_FILE")" ${POTATO_MODEL:+--model} ${POTATO_MODEL:+"$POTATO_MODEL"} --permission-mode acceptEdits
+gemini | gemini -p "$(cat "$PROMPT_FILE")" ${POTATO_MODEL:+--model} ${POTATO_MODEL:+"$POTATO_MODEL"}
+codex | codex exec ${POTATO_MODEL:+--model} ${POTATO_MODEL:+"$POTATO_MODEL"} "$(cat "$PROMPT_FILE")"
 ollama | aider --model ollama_chat/qwen2.5-coder:14b --yes-always --message-file "$PROMPT_FILE"
 
 # Local deterministic adapter for end-to-end tests only (spends no tokens)
@@ -12946,10 +13018,10 @@ fake | bash "$FACTORY_HOME/bin/fake-agent.sh" "$PROMPT_FILE"
 # Override or extend in ~/.config/potato/profiles.conf (first match wins).
 # Unknown agents fall back to the "generic" row.
 
-agy          | gemini       | .gemini/skills            | agy --resume %s     | stream-json | agy -p "$(cat "$PROMPT_FILE")" --mode plan $(e="${POTATO_EFFORT:-}"; if [ -n "$e" ] && [ "$e" != auto ]; then echo "--effort $e"; elif [[ " refine run merge draft learn " == *" ${MODE:-refine} "* ]]; then echo "--effort low"; fi) --output-format text
-grok         | grok         | .grok/skills              | grok --resume %s    | stream-json | grok -p "$(cat "$PROMPT_FILE")" --always-approve --output-format plain
-claude       | claude       | .claude/skills            | claude --resume %s  | plain       | claude -p "$(cat "$PROMPT_FILE")" --output-format text
-gemini       | gemini       | .gemini/commands          | gemini --resume %s  | plain       | gemini -p "$(cat "$PROMPT_FILE")" --output-format text
+agy          | gemini       | .gemini/skills            | agy --resume %s     | stream-json | agy -p "$(cat "$PROMPT_FILE")" --mode plan $(e="${POTATO_EFFORT:-}"; if [ -n "$e" ] && [ "$e" != auto ]; then echo "--effort $e"; elif [[ " refine run merge draft learn " == *" ${MODE:-refine} "* ]]; then echo "--effort low"; fi) ${POTATO_MODEL:+--model} ${POTATO_MODEL:+"$POTATO_MODEL"} --output-format text
+grok         | grok         | .grok/skills              | grok --resume %s    | stream-json | grok -p "$(cat "$PROMPT_FILE")" ${POTATO_MODEL:+--model} ${POTATO_MODEL:+"$POTATO_MODEL"} --always-approve --output-format plain
+claude       | claude       | .claude/skills            | claude --resume %s  | plain       | claude -p "$(cat "$PROMPT_FILE")" ${POTATO_MODEL:+--model} ${POTATO_MODEL:+"$POTATO_MODEL"} --output-format text
+gemini       | gemini       | .gemini/commands          | gemini --resume %s  | plain       | gemini -p "$(cat "$PROMPT_FILE")" ${POTATO_MODEL:+--model} ${POTATO_MODEL:+"$POTATO_MODEL"} --output-format text
 codex        | codex        | .agents/skills            | codex resume %s     | plain       | -
 cursor       | cursor-agent | .cursor/skills            | agent --resume %s   | plain       | agent -p "$(cat "$PROMPT_FILE")" --output-format text
 cursor-agent | cursor-agent | .cursor/skills            | agent --resume %s   | plain       | agent -p "$(cat "$PROMPT_FILE")" --output-format text
@@ -12975,7 +13047,7 @@ This repository runs a *high-trust loop*: the repository itself judges whether a
 2. **Never weaken the gate.** Do not relax compiler flags, disable sanitizers/linters, add blanket suppressions (`# noqa`, `# type: ignore`, `eslint-disable`), skip/delete existing tests, or write tautological assertions. These are enforced deterministically by `check-guardrails.py` and `.git/potato/rules.d/`.
 3. **Keep the repository clean.** Do not create factory metadata files or stray scratch files in the working tree.
 4. **You are not done until the gate, executable rules, guardrails, and runtime smoke check pass.** The verification pipeline must exit with status 0 cleanly.
-5. **Write tests for your changes.** Every new feature or bug fix must include concise, high-signal tests covering normal and edge cases (never bloated boilerplate).
+5. **Write concise tests in existing files.** Every new feature or bug fix must include concise, high-signal tests covering normal and edge cases. Prefer adding focused tests to existing relevant test files instead of creating large new standalone test scripts for small tickets.
 6. **Keep commits small and focused.** If you commit, write a concise message; otherwise the orchestrator commits your verified changes after the gate passes.
 
 ## Simplicity Ladder (YAGNI-first / Ponytail)
@@ -13422,7 +13494,78 @@ cp "$tf" "$T/before.org"
 if "$F" refine "$id" --agent empty >"$T/out" 2>&1; then fail "refine without items must fail"; fi
 grep -q "no '- \[ \]' checklist items" "$T/out" || fail "unclear error: $(cat "$T/out")"
 cmp -s "$tf" "$T/before.org" || fail "ticket changed on failed refine"
-echo "PASS refine-regression (14 items, no transcript leak, failure leaves ticket untouched)"
+
+# --- SDD 001-token-efficient-agent-execution tests (US1, US2, US3) ---
+# AC-001-1..6: model_fast on refine & run attempt 1, model_strong on attempt >= 2, #+MODEL: override, --model forwarding
+git config user.email "test@example.com"
+git config user.name "Tester"
+git add core.py && git commit -qm "init"
+PDIR="$(git rev-parse --git-common-dir)/potato"
+cat > "$PDIR/config" <<'EOF'
+language=python
+check_cmd=$POTATO_DIR/check.sh
+gate_approved=yes
+max_retries=2
+model_fast=Gemini Carbon (Low)
+model_strong=Gemini Neon (High)
+EOF
+cat > "$PDIR/check.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+for i in $(seq 1 30); do echo "VERBOSE-GATE-NOISE-$i"; done
+if [[ -f "$PWD/.fail-once" ]]; then
+  rm -f "$PWD/.fail-once"
+  echo "SYNTHETIC-GATE-FAILURE-DETAIL"
+  exit 1
+fi
+exit 0
+EOF
+chmod +x "$PDIR/check.sh"
+cat > "$XDG_CONFIG_HOME/potato/agents.conf" <<EOF
+replay | cat "$HERE/fixtures/refine-streamjson.jsonl"
+empty  | printf '{"type":"thinking","subtype":"delta","text":"SECRET-CANARY-THINK"}\n{"type":"result","subtype":"success","result":"I could not decide."}\n'
+probe  | bash -c 'printf "%s|%s|%s\n" "\$MODE" "\$ATTEMPT" "\${POTATO_MODEL:-}" >> "$T/models.log"; cp "\$PROMPT_FILE" "$T/prompt-\${MODE}-\${ATTEMPT}.txt"; if [[ "\$MODE" == refine ]]; then printf -- "- [ ] [AC-1] Smoke test\n"; else mkdir -p tests && printf "import core\ndef test_ac1():  # AC-1\n    assert core is not None\n" > tests/test_core.py; fi'
+EOF
+cat > "$XDG_CONFIG_HOME/potato/profiles.conf" <<'EOF'
+replay | generic | - | - | stream-json | -
+empty  | generic | - | - | stream-json | -
+probe  | generic | - | - | plain       | -
+EOF
+unset POTATO_MODEL || true
+"$F" new "Token routing test" >/dev/null
+id2="$("$F" status --tsv | cut -f1 | grep token-routing | head -n1)"
+tf2="$("$F" ticket-path "$id2")"
+"$F" refine "$id2" --agent probe >/dev/null 2>&1 || fail "US1 refine probe failed"
+grep -qx 'refine|1|Gemini Carbon (Low)' "$T/models.log" || fail "US1 refine did not use model_fast: $(cat "$T/models.log")"
+# AC-002-1: surgical refine prompt asks for exact files/symbols
+grep -q 'exact target file paths' "$T/prompt-refine-1.txt" || fail "US2 refine prompt missing exact target file paths"
+"$F" approve "$id2" >/dev/null
+# Force attempt 1 gate failure to verify retry escalation to model_strong + full failure log vs quiet pass log
+mkdir -p "$PDIR/worktrees"
+git worktree add -q -b "factory/$id2" "$PDIR/worktrees/$id2" HEAD
+touch "$PDIR/worktrees/$id2/.fail-once"
+"$F" run "$id2" --agent probe --retries 2 >/dev/null 2>&1 || fail "US1/US3 run failed"
+grep -qx 'run|1|Gemini Carbon (Low)' "$T/models.log" || fail "US1 attempt 1 did not use model_fast"
+grep -qx 'run|2|Gemini Neon (High)' "$T/models.log" || fail "US1 attempt 2 did not escalate to model_strong"
+# AC-003-1/2: failure dumps full gate output; passing attempt logs concise PASS without repeating verbose noise
+run_log="$PDIR/logs/$id2.log"
+grep -q 'SYNTHETIC-GATE-FAILURE-DETAIL' "$run_log" || fail "US3 failed gate output missing from log"
+grep -q '\[gate\] PASS' "$run_log" || fail "US3 quiet gate PASS summary missing from log"
+noise_cnt="$(grep -c 'VERBOSE-GATE-NOISE-1$' "$run_log" || true)"
+[[ "$noise_cnt" -eq 1 ]] || fail "US3 expected verbose noise only on failed attempt (1), got $noise_cnt"
+# AC-003-3: concise test rule present in AGENTS.md and run prompt
+grep -q 'existing relevant test files' "$HERE/../AGENTS.md" || fail "US3 AGENTS.md missing concise test rule"
+grep -q 'existing relevant test files' "$T/prompt-run-1.txt" || fail "US3 run prompt missing concise test rule"
+# AC-001-4: per-ticket #+MODEL: override
+sed -i '/^#+TICKET_ID:/a #+MODEL: Custom Override Model' "$tf2"
+: > "$T/models.log"
+"$F" refine "$id2" --agent probe >/dev/null 2>&1 || fail "US1 override refine failed"
+grep -qx 'refine|1|Custom Override Model' "$T/models.log" || fail "US1 #+MODEL: override ignored: $(cat "$T/models.log")"
+# AC-001-5: verify --model forwarding preserves spaces in agents.conf for agy/claude/grok/codex/gemini
+for backend in agy claude grok codex gemini; do
+  grep -q "^${backend} .*POTATO_MODEL:+--model" "$HERE/../agents.conf" || fail "US1 agents.conf missing POTATO_MODEL forwarding for $backend"
+done
+echo "PASS refine-regression (14 items, no transcript leak, failure leaves ticket untouched, US1-US3 token efficiency OK)"
 #+end_src
 
 *** Loading it
