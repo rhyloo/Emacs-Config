@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Headless batch test suite for the potato-phy Emacs dashboard (potato/potato.el).
-# Covers AC-003-improve-dashboard-1 through AC-003-improve-dashboard-12.
+# Covers AC-003-improve-dashboard-1 through AC-003-improve-dashboard-14.
 # Usage: test/check-potato-dashboard.sh
 set -euo pipefail
 
@@ -21,7 +21,12 @@ emacs -Q --batch --eval "
 
 [[ -f "$work/potato/potato.el" ]] || { echo "FAIL: potato/potato.el not tangled"; exit 1; }
 [[ -f "$work/potato/factory" ]]   || { echo "FAIL: potato/factory not tangled"; exit 1; }
-chmod +x "$work/potato/factory"
+[[ -f "$work/potato/bin/status-tsv.py" ]] || { echo "FAIL: potato/bin/status-tsv.py not tangled"; exit 1; }
+chmod +x "$work/potato/factory" "$work/potato/bin/status-tsv.py"
+
+# AC-003-improve-dashboard-9: verify bash -n and Python syntax on tangled factory & status-tsv.py
+bash -n "$work/potato/factory"
+python3 -m py_compile "$work/potato/bin/status-tsv.py"
 
 # Check Lisp readability and strict byte-compilation (both batch-byte-compile and error-on-warn).
 emacs -Q --batch --eval "
@@ -52,6 +57,18 @@ if grep -nP '[áéíóúñÁÉÍÓÚÑ¿¡]' "$work/potato/potato.el"; then
 fi
 if grep -niE '\b(tipo|fase|título|siguiente|misión|avanzar|aprender|filtrar|filtro|listo|fallo|cola|ocultos|cerrados|volver|cerrar|ejecutar|sondeando|fusionado|cerrado|conflicto|investigando|resuelta|experimento|borrador|aprobado|refinar|aprobar|probar|promover|nueva|nuevo|arreglo|síntoma|borrar|cambiar|abrir|revisar|crear|entregar|importar|añadir|migrar|adoptar|refrescar|ciclar)\b' "$work/potato/potato.el"; then
   echo "FAIL: Spanish UI words found in potato.el"
+  exit 1
+fi
+# Also verify *** Emacs dashboard prose in blog.org uses matching English column names
+awk '/^\*\*\* Emacs dashboard/,/^#\+begin_src emacs-lisp/' "$config_dir/blog.org" > "$work/dash-prose.txt"
+for col in "=Type=" "=Phase=" "=Title=" "=Check=" "=Next="; do
+  if ! grep -Fq "$col" "$work/dash-prose.txt"; then
+    echo "FAIL [AC-003-improve-dashboard-1]: blog.org dashboard prose missing English column $col"
+    exit 1
+  fi
+done
+if grep -qE '=(Tipo|Fase|Título|Siguiente)=' "$work/dash-prose.txt"; then
+  echo "FAIL [AC-003-improve-dashboard-1]: Spanish column names found in blog.org dashboard prose"
   exit 1
 fi
 
@@ -387,7 +404,8 @@ cat > "$work/run-tests.el" <<'EOF'
                potato-counter-running potato-counter-ready potato-counter-failed
                potato-counter-probing potato-counter-queued potato-counter-done
                potato-tab-active potato-tab-inactive
-               potato-empty-title potato-empty-hint potato-empty-key))
+               potato-empty-title potato-empty-hint potato-empty-key
+               potato-history-header))
     (test-assert (facep f) "AC-5: face %S must be defined" f)
     (test-assert (get f 'face-defface-spec) "AC-5: face %S must have defface spec" f))
   (princ "PASS AC-003-improve-dashboard-5 (hl-line-mode and semantic faces)\n"))
@@ -436,6 +454,8 @@ cat > "$work/run-tests.el" <<'EOF'
           (test-assert (string-match-p "FEAT" ph) "AC-6: kind badge in panel header")
           (test-assert (string-match-p "001-demo" ph) "AC-6: ID in panel header")
           (test-assert (string-match-p "factory/001-demo" ph) "AC-6: metadata in panel header")
+          (test-assert (string-match-p "C-c p 1-5/n/p tabs" ph)
+                       "AC-6: editable buffer uses C-c p 1-5/n/p tabs hint")
           (test-assert (string-match-p "C-c p d" ph) "AC-6: editable buffer uses C-c p d hint")
           (test-assert (string-match-p "C-c p q" ph) "AC-6: editable buffer uses C-c p q hint")
           (test-assert (string-match-p "C-c p 1-5" ph) "AC-6: editable buffer uses C-c p 1-5 hint")
@@ -551,7 +571,9 @@ cat > "$work/run-tests.el" <<'EOF'
       (test-assert (string-match-p "New SPIKE" (buffer-string)) "AC-8: show p SPIKE hint")
       ;; Invoking ticket-scoped commands must signal user-error cleanly
       (dolist (fn '(potato-open-ticket potato-next-step potato-run-ticket
-                    potato-open-diff potato-open-log potato-delete-ticket))
+                    potato-refine-ticket potato-toggle-approve potato-merge-ticket
+                    potato-open-diff potato-open-log potato-delete-ticket
+                    potato-try-ticket potato-review-ticket))
         (let ((signaled (condition-case nil
                             (progn (funcall fn) nil)
                           (user-error t))))
@@ -672,8 +694,36 @@ cat > "$work/run-tests.el" <<'EOF'
                            (length union-ids) (length all-ids))
               (test-assert (equal (sort (copy-sequence union-ids) #'string<)
                                   (sort (copy-sequence all-ids) #'string<))
-                           "AC-10: kind partition must exactly equal 'all")))))))
-  (princ "PASS AC-003-improve-dashboard-10 (parsing, column fitting, filtering invariants)\n"))
+                           "AC-10: kind partition must exactly equal 'all"))))
+        ;; Invariant 4: in default 'active view, active rows and closed/merged history
+        ;; rows form a disjoint exact partition of all tickets; 0 history rows when
+        ;; collapsed, and every history ticket shown exactly once when expanded.
+        (let* ((potato--filter 'active)
+               (potato--history-expanded nil)
+               (entries-collapsed (potato--entries-from-items items))
+               (ids-collapsed (cl-remove-if-not #'stringp (mapcar #'car entries-collapsed)))
+               (hist-items (potato--history-items items))
+               (hist-ids (mapcar (lambda (x) (plist-get x :id)) hist-items))
+               (active-items (potato--filtered-items items))
+               (active-ids (mapcar (lambda (x) (plist-get x :id)) active-items)))
+          (test-assert (null (seq-intersection active-ids hist-ids))
+                       "AC-10: active and history subsets must be disjoint")
+          (test-assert (equal (sort (append (copy-sequence active-ids) (copy-sequence hist-ids)) #'string<)
+                              (sort (mapcar (lambda (x) (plist-get x :id)) items) #'string<))
+                       "AC-10: active + history must exactly partition all tickets")
+          (test-assert (null (seq-intersection ids-collapsed hist-ids))
+                       "AC-10: collapsed active view must show 0 merged/closed rows")
+          (test-assert (memq potato--history-row-id (mapcar #'car entries-collapsed))
+                       "AC-10: collapsed active view must include history header row")
+          (let* ((potato--history-expanded t)
+                 (entries-expanded (potato--entries-from-items items))
+                 (ids-expanded (cl-remove-if-not #'stringp (mapcar #'car entries-expanded))))
+            (test-assert (= (length ids-expanded) (length items))
+                         "AC-10: expanded active view must show every ticket exactly once")
+            (test-assert (equal (sort (copy-sequence ids-expanded) #'string<)
+                                (sort (mapcar (lambda (x) (plist-get x :id)) items) #'string<))
+                         "AC-10: expanded active view ticket IDs must match all tickets"))))))
+  (princ "PASS AC-003-improve-dashboard-10 (parsing, column fitting, filtering & history invariants)\n"))
 
 ;; ---------------------------------------------------------------------------
 ;; AC-003-improve-dashboard-11: Header cache consistency & non-intrusive refresh
@@ -736,6 +786,18 @@ cat > "$work/run-tests.el" <<'EOF'
         (with-current-buffer dash-buf (potato-cycle-filter))
         (dolist (w '(40 80 140))
           (check-dash-header w "after-filter"))
+        ;; Adoption change & collapsed-history toggle transitions
+        (with-current-buffer dash-buf
+          (setq potato--filter 'active)
+          (setq potato--adopted nil)
+          (dolist (w '(44 80 140))
+            (check-dash-header w "after-unadopted"))
+          (setq potato--adopted t)
+          (setq potato--history-expanded t)
+          (dolist (w '(40 80 140))
+            (check-dash-header w "after-history-expand"))
+          (setq potato--history-expanded nil)
+          (check-dash-header 140 "after-history-collapse"))
         ;; Panel transitions: open ticket, toggle read-only, switch tabs, widths
         (with-current-buffer dash-buf (potato-open-ticket "001-demo"))
         (dolist (w '(35 80 150))
@@ -823,6 +885,282 @@ cat > "$work/run-tests.el" <<'EOF'
                  "AC-2c: hook must be removed when last potato-mode buffer is killed"))
   (princ "PASS AC-003-improve-dashboard-2c & AC-003-improve-dashboard-12 (hook & timer cleanup)\n"))
 
+;; ---------------------------------------------------------------------------
+;; AC-003-improve-dashboard-13: Collapsible closed/merged history section
+;; ---------------------------------------------------------------------------
+(defun test-ac-13-collapsible-history ()
+  (let* ((potato-factory-executable test-mock-factory)
+         (state-file (expand-file-name "mock-ac13.tsv" test-work-dir))
+         (process-environment (cons (concat "MOCK_STATE_FILE=" state-file) process-environment)))
+    (with-temp-file state-file
+      (insert
+       "001-active\tqueued\tyes\tmock-agent\t0/3\tfactory/001-active\t\t\t-\t-\t-\tActive feat\t-\tfeat\t-\n"
+       "002-merged\tmerged\tyes\tmock-agent\t1/3\tfactory/002-merged\t\t\t-\t2/2\t-\tOld merged feat\t-\tfeat\t#12\n"
+       "003-closed\tclosed\tno\tmock-agent\t1/3\tfactory/003-closed\t\t\t-\t-\t-\tOld closed mission\t-\tmission\t-\n"))
+    (with-temp-file (expand-file-name ".git/potato/tickets/001-active.org" test-mock-repo)
+      (insert "#+TITLE: Active feat\n* Task\nActive.\n"))
+    (delete-other-windows)
+    (potato-dashboard test-mock-repo)
+    (let ((dash-buf (current-buffer)))
+      ;; Collapsed by default
+      (test-assert (eq potato--filter 'active) "AC-13: default filter is active")
+      (test-assert (null potato--history-expanded) "AC-13: history collapsed by default")
+      (let ((row-ids (mapcar #'car tabulated-list-entries)))
+        (test-assert (member "001-active" row-ids) "AC-13: active ticket visible")
+        (test-assert (memq potato--history-row-id row-ids) "AC-13: history header row present")
+        (test-assert (not (member "002-merged" row-ids)) "AC-13: merged hidden when collapsed")
+        (test-assert (not (member "003-closed" row-ids)) "AC-13: closed hidden when collapsed"))
+      ;; Header row text has count (2), ▸ glyph, and potato-history-header face
+      (let ((hdr-entry (assq potato--history-row-id tabulated-list-entries)))
+        (test-assert (string-match-p "▸" (aref (cadr hdr-entry) 0)) "AC-13: collapsed glyph ▸")
+        (test-assert (string-match-p "(2)" (aref (cadr hdr-entry) 2)) "AC-13: count (2) shown")
+        (test-assert (eq (get-text-property 0 'face (aref (cadr hdr-entry) 2))
+                         'potato-history-header)
+                     "AC-13: header row uses potato-history-header face"))
+      ;; Move point to the history header row
+      (test-assert (potato--goto-ticket potato--history-row-id) "AC-13: navigate to header row")
+      ;; Toggle via RET (potato-open-ticket) -> expands in place, keeps point on header row
+      (potato-open-ticket)
+      (test-assert potato--history-expanded "AC-13: RET expands history")
+      (test-assert (eq (tabulated-list-get-id) potato--history-row-id)
+                   "AC-13: point stays on header row after RET expand")
+      (let ((row-ids (mapcar #'car tabulated-list-entries))
+            (hdr-entry (assq potato--history-row-id tabulated-list-entries)))
+        (test-assert (member "002-merged" row-ids) "AC-13: merged visible when expanded")
+        (test-assert (member "003-closed" row-ids) "AC-13: closed visible when expanded")
+        (test-assert (string-match-p "▾" (aref (cadr hdr-entry) 0)) "AC-13: expanded glyph ▾"))
+      ;; State preserved across potato-refresh and potato--async-refresh
+      (with-temp-file state-file
+        (insert
+         "001-active\tready\tyes\tmock-agent\t1/3\tfactory/001-active\t\t\t-\t-\t-\tActive feat\t-\tfeat\t-\n"
+         "002-merged\tmerged\tyes\tmock-agent\t1/3\tfactory/002-merged\t\t\t-\t2/2\t-\tOld merged feat\t-\tfeat\t#12\n"
+         "003-closed\tclosed\tno\tmock-agent\t1/3\tfactory/003-closed\t\t\t-\t-\t-\tOld closed mission\t-\tmission\t-\n"))
+      (potato-refresh)
+      (test-assert potato--history-expanded "AC-13: expanded preserved across potato-refresh")
+      (test-assert (member "002-merged" (mapcar #'car tabulated-list-entries))
+                   "AC-13: expanded rows remain after potato-refresh")
+      (test-assert (eq (tabulated-list-get-id) potato--history-row-id)
+                   "AC-13: point stays on header row after refresh")
+      (potato--async-refresh dash-buf)
+      (let ((rproc (buffer-local-value 'potato--refresh-proc dash-buf)))
+        (when (processp rproc)
+          (while (process-live-p rproc) (accept-process-output rproc 0.05))))
+      (test-assert potato--history-expanded "AC-13: expanded preserved across async refresh")
+      ;; Toggle via TAB (potato-toggle-history) -> collapses, then SPC (potato-next-step) -> expands
+      (potato-toggle-history)
+      (test-assert (not potato--history-expanded) "AC-13: TAB collapses history")
+      (test-assert (eq (tabulated-list-get-id) potato--history-row-id)
+                   "AC-13: point stays on header row after TAB collapse")
+      (potato-next-step)
+      (test-assert potato--history-expanded "AC-13: SPC expands history")
+      (test-assert (eq (tabulated-list-get-id) potato--history-row-id)
+                   "AC-13: point stays on header row after SPC expand")
+      ;; Follow mode landing on header row must NEVER load a fake ticket into panel
+      (potato-open-ticket "001-active")
+      (potato-panel-to-dashboard)
+      (let ((panel-before (copy-sequence potato--panel)))
+        (test-assert (potato--goto-ticket potato--history-row-id) "AC-13: move to header for follow test")
+        (let ((potato-follow-point t))
+          (potato--follow-post-command)
+          (potato--follow-apply dash-buf))
+        (test-assert (equal potato--panel panel-before)
+                     "AC-13: follow-point on header row must not alter panel"))
+      ;; Ticket-only actions on header row must signal clean user-error
+      (test-assert (potato--goto-ticket potato--history-row-id) "AC-13: ensure on header row")
+      (dolist (fn '(potato-run-ticket potato-refine-ticket potato-toggle-approve
+                    potato-merge-ticket potato-open-diff potato-open-log
+                    potato-delete-ticket potato-try-ticket potato-review-ticket
+                    potato-promote-ticket potato-close-ticket potato-learn-from-ticket))
+        (let ((signaled (condition-case nil
+                            (progn (funcall fn) nil)
+                          (user-error t))))
+          (test-assert signaled "AC-13: %S on history header row must signal user-error" fn)))
+      (potato-close-panel)
+      (kill-buffer dash-buf)))
+  (princ "PASS AC-003-improve-dashboard-13 (collapsible closed/merged history section)\n"))
+
+;; ---------------------------------------------------------------------------
+;; AC-003-improve-dashboard-14: Edit and re-execute actions on merged/closed tickets
+;; ---------------------------------------------------------------------------
+(defun test-ac-14-edit-and-rerun-history ()
+  (let* ((rerun-repo (expand-file-name "rerun-repo" test-work-dir))
+         (fake-agent (expand-file-name "rerun-agent.sh" test-work-dir))
+         (potato-factory-executable test-real-factory)
+         (potato-agent "testagent"))
+    ;; Create a tiny mock agent handling refine, run, review, and learn
+    (with-temp-file fake-agent
+      (insert "#!/usr/bin/env bash\n"
+              "set -euo pipefail\n"
+              "case \"${MODE:-run}\" in\n"
+              "  refine)\n"
+              "    printf -- '- [ ] [AC-RERUN-1] Ensure marker.txt exists and passes gate\\n'\n"
+              "    ;;\n"
+              "  review)\n"
+              "    printf '# Review\\nVerdict: PASS\\n'\n"
+              "    ;;\n"
+              "  learn)\n"
+              "    printf '#!/usr/bin/env bash\\nexit 0\\n'\n"
+              "    ;;\n"
+              "  *)\n"
+              "    mkdir -p \"$WORKTREE/test\"\n"
+              "    printf '# AC-RERUN-1 AC-RERUN-2\\necho ok\\n' > \"$WORKTREE/test/test_marker.sh\"\n"
+              "    printf 'updated-%s\\n' \"$(date +%s%N)\" >> \"$WORKTREE/marker.txt\"\n"
+              "    git -C \"$WORKTREE\" add marker.txt test/test_marker.sh\n"
+              "    git -C \"$WORKTREE\" commit -q -m \"agent update $TICKET_ID\"\n"
+              "    ;;\n"
+              "esac\n"))
+    (set-file-modes fake-agent #o755)
+    ;; Initialize an isolated git repo with simple passing gate and mock agent
+    (make-directory rerun-repo t)
+    (call-process "git" nil nil nil "-C" rerun-repo "init" "-q" "-b" "main")
+    (call-process "git" nil nil nil "-C" rerun-repo "config" "user.email" "test@example.com")
+    (call-process "git" nil nil nil "-C" rerun-repo "config" "user.name" "Test User")
+    (with-temp-file (expand-file-name "README.md" rerun-repo)
+      (insert "init\n"))
+    (call-process "git" nil nil nil "-C" rerun-repo "add" "README.md")
+    (call-process "git" nil nil nil "-C" rerun-repo "commit" "-q" "-m" "initial")
+    (potato--call-sync nil "adopt" rerun-repo "--check" "true")
+    (let ((pdir (string-trim (potato--call-sync rerun-repo "potato-dir"))))
+      (with-temp-file (expand-file-name "agents.conf" pdir)
+        (insert (format "testagent|%s\n" fake-agent)))
+      (with-temp-file (expand-file-name "profiles.conf" pdir)
+        (insert "testagent|generic|.agent/skills|-|plain|-\n"))
+      (potato--call-sync rerun-repo "approve-gate")
+      ;; Create FEAT ticket 001, refine/approve, run, and merge it so state=merged
+      (let* ((out1 (string-trim (potato--call-sync rerun-repo "new" "--kind" "feat" "First feature")))
+             (tf1 (car (last (split-string out1 "\n" t))))
+             (id1 (file-name-base tf1))
+             (out2 (string-trim (potato--call-sync rerun-repo "new" "--kind" "feat" "Closed feature")))
+             (tf2 (car (last (split-string out2 "\n" t))))
+             (id2 (file-name-base tf2)))
+        (with-temp-buffer
+          (insert-file-contents tf1)
+          (goto-char (point-max))
+          (insert "\n* Acceptance criteria\n- [ ] [AC-RERUN-1] Initial criterion\n")
+          (write-region (point-min) (point-max) tf1 nil 'silent))
+        (potato--call-sync rerun-repo "approve" id1)
+        (potato--call-sync rerun-repo "run" id1 "--agent" "testagent")
+        (potato--call-sync rerun-repo "merge" id1 "--untried")
+        ;; Prepare and close ticket 002
+        (with-temp-buffer
+          (insert-file-contents tf2)
+          (goto-char (point-max))
+          (insert "\n* Acceptance criteria\n- [ ] [AC-RERUN-2] Closed criterion\n")
+          (write-region (point-min) (point-max) tf2 nil 'silent))
+        (potato--call-sync rerun-repo "approve" id2)
+        (potato--call-sync rerun-repo "close" id2)
+
+        ;; Open dashboard, expand history, open merged ticket with RET (editable & focused)
+        (delete-other-windows)
+        (potato-dashboard rerun-repo)
+        (let ((dash-buf (current-buffer)))
+          (test-assert (potato--goto-ticket potato--history-row-id) "AC-14: find history header")
+          (potato-toggle-history)
+          (test-assert (potato--goto-ticket id1) "AC-14: locate merged ticket in expanded history")
+          (potato-open-ticket)
+          (let ((pw (potato--panel-window)))
+            (test-assert (eq (selected-window) pw) "AC-14: RET focuses editable merged ticket")
+            (test-assert (not buffer-read-only) "AC-14: merged ticket buffer is editable")
+            ;; Edit acceptance criteria on the merged ticket!
+            (goto-char (point-max))
+            (insert "- [ ] [AC-RERUN-1B] Fix flawed loop edge case\n")
+            (save-buffer))
+
+          ;; Verify BOTH status-tsv.py AND bash fallback (POTATO_SLOW_STATUS=1) report approved="no"!
+          (let* ((fast-raw (potato--call-sync rerun-repo "status" "--tsv"))
+                 (fast-item (seq-find (lambda (it) (equal (plist-get it :id) id1))
+                                      (potato-parse-status fast-raw)))
+                 (slow-raw (let ((process-environment (cons "POTATO_SLOW_STATUS=1" process-environment)))
+                             (potato--call-sync rerun-repo "status" "--tsv")))
+                 (slow-item (seq-find (lambda (it) (equal (plist-get it :id) id1))
+                                      (potato-parse-status slow-raw))))
+            (test-assert (equal (plist-get fast-item :state) "merged") "AC-14: state still merged")
+            (test-assert (equal (plist-get fast-item :approved) "no")
+                         "AC-14: status-tsv.py must report approved=no after editing merged ticket, got %S"
+                         (plist-get fast-item :approved))
+            (test-assert (equal (plist-get slow-item :approved) "no")
+                         "AC-14: bash status fallback must report approved=no after editing merged ticket, got %S"
+                         (plist-get slow-item :approved)))
+
+          ;; Return to dashboard, test d (diff), l (log), v (review), L (learn), c (refine), a (approve)
+          (potato-panel-to-dashboard)
+          (potato-refresh)
+          (test-assert (potato--goto-ticket id1) "AC-14: point on merged ticket")
+          ;; d: diff on merged ticket shows merge commit diff
+          (potato-open-diff)
+          (test-assert (eq (nth 2 potato--panel) 'diff) "AC-14: d opens Diff tab on merged ticket")
+          ;; l: log on merged ticket opens Log tab
+          (potato-open-log)
+          (test-assert (eq (nth 2 potato--panel) 'log) "AC-14: l opens Log tab on merged ticket")
+          ;; v: review on merged ticket (uses merge commit even after branch deletion!)
+          (let ((rproc (potato-review-ticket)))
+            (when (processp rproc)
+              (while (process-live-p rproc) (accept-process-output rproc 0.05)))
+            (sleep-for 0.1))
+          (test-assert (file-exists-p (expand-file-name (format "reviews/%s-testagent.md" id1) pdir))
+                       "AC-14: v creates review report on merged ticket")
+          ;; L: learn on merged ticket
+          (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "forbid bad pattern"))
+                    ((symbol-function 'completing-read) (lambda (&rest _) "rule")))
+            (let ((lproc (potato-learn-from-ticket)))
+              (when (processp lproc)
+                (while (process-live-p lproc) (accept-process-output lproc 0.05)))
+              (sleep-for 0.1)))
+          ;; c: refine on merged ticket updates proposed criteria and sets approved=no
+          (let ((cproc (potato-refine-ticket id1)))
+            (when (processp cproc)
+              (while (process-live-p cproc) (accept-process-output cproc 0.05)))
+            (sleep-for 0.1))
+          (potato-refresh)
+          (test-assert (equal (plist-get (potato--find-item id1) :approved) "no")
+                       "AC-14: refine on merged ticket sets approved=no")
+          ;; a: approve on merged ticket sets approved=yes (decline immediate run)
+          (test-assert (potato--goto-ticket id1) "AC-14: point on merged ticket for approve")
+          (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) nil)))
+            (potato-toggle-approve))
+          (test-assert (equal (plist-get (potato--find-item id1) :approved) "yes")
+                       "AC-14: a approves merged ticket criteria")
+
+          ;; r: declining confirmation cancels cleanly without running
+          (test-assert (potato--goto-ticket id1) "AC-14: point on merged ticket for declined rerun")
+          (let ((cancelled (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) nil)))
+                             (condition-case nil
+                                 (progn (potato-run-ticket) nil)
+                               (user-error t)))))
+            (test-assert cancelled "AC-14: declining rerun confirmation aborts cleanly")
+            (test-assert (equal (plist-get (potato--find-item id1) :state) "merged")
+                         "AC-14: state remains merged when rerun declined"))
+
+          ;; r: confirming rerun creates fresh worktree from HEAD and transitions merged -> ready
+          (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
+            (potato-run-ticket))
+          (let ((proc (potato--ticket-process rerun-repo id1)))
+            (when (processp proc)
+              (while (process-live-p proc) (accept-process-output proc 0.05)))
+            (sleep-for 0.1))
+          (potato-refresh)
+          (test-assert (equal (plist-get (potato--find-item id1) :state) "ready")
+                       "AC-14: re-running merged ticket transitions to ready, got %S"
+                       (plist-get (potato--find-item id1) :state))
+          (test-assert (file-directory-p (expand-file-name (format "worktrees/%s" id1) pdir))
+                       "AC-14: fresh worktree created for re-run merged ticket")
+
+          ;; r on closed ticket: confirming rerun transitions closed -> ready
+          (test-assert (potato--goto-ticket id2) "AC-14: point on closed ticket for rerun")
+          (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
+            (potato-run-ticket))
+          (let ((proc (potato--ticket-process rerun-repo id2)))
+            (when (processp proc)
+              (while (process-live-p proc) (accept-process-output proc 0.05)))
+            (sleep-for 0.1))
+          (potato-refresh)
+          (test-assert (equal (plist-get (potato--find-item id2) :state) "ready")
+                       "AC-14: re-running closed ticket transitions to ready, got %S"
+                       (plist-get (potato--find-item id2) :state))
+          (potato-close-panel)
+          (kill-buffer dash-buf)))))
+  (princ "PASS AC-003-improve-dashboard-14 (edit & re-run merged/closed tickets)\n"))
+
 (test-ac-1-english-ui)
 (test-ac-2-and-3-batching-and-runtime-efficiency)
 (test-ac-4-auto-focus-created-tickets)
@@ -833,6 +1171,8 @@ cat > "$work/run-tests.el" <<'EOF'
 (test-ac-10-invariants)
 (test-ac-11-header-cache-and-non-intrusive-refresh)
 (test-ac-2c-and-12-kill-buffer-cleanup)
+(test-ac-13-collapsible-history)
+(test-ac-14-edit-and-rerun-history)
 (princ "ALL DASHBOARD TESTS PASSED\n")
 EOF
 

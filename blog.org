@@ -2272,19 +2272,33 @@ ticket, and =o= (or =C-u C-c p f=) opens another repo.
 Layout: =C-c p f= opens the 5-column dashboard (=Type=, =Phase=, =Title=,
 =Check=, =Next=) with =hl-line-mode= highlighting the current row and one
 reusable detail panel below it. Four work types share one clean pipeline:
-=MISSION= (=i=, pre-PR diagnostic investigation using =SYSTEM.md=), =SPIKE=
-(=p=, low-ceremony experiment), =FEAT= (=n=, new feature), and =FIX= (=b=,
-reproduce-first bug/PR fix). Creating or promoting a ticket automatically
+=MISSION= (=i=, read-only diagnostic investigation via =SYSTEM.md= ->
+promote or close), =SPIKE= (=p=, low-ceremony isolated worktree experiment
+-> try, promote, or merge), =FEAT= (=n=, full feature lifecycle: Refine ->
+Approve -> Run -> Gate -> Deliver), and =FIX= (=b=, reproduce-first bug/PR
+fix -> Gate -> Deliver). Creating or promoting a ticket automatically
 refreshes the table, opens the new ticket in the detail panel's =Ticket=
 tab, and moves focus there ready for editing. =SPC= advances the ticket at
 point along the exact step shown in =Next=, =L= turns failures into
-executable rules or repo skills, =/= cycles filters (hiding
-=merged=/=closed= by default, showing a styled empty-state guide when
-nothing matches), and =RET= opens the detail panel =[Ticket] [Log] [Diff]
-[Try] [Review]= (=TAB=, =S-TAB=, =1=-=5= in read-only buffers; =C-c p=
-prefix inside editable or interactive buffers). Moving point in the
-dashboard follows along, =q= (or =C-c p d=) goes back to the dashboard, and
-=Q= (or =C-c p q=) closes the panel.
+executable rules or repo skills, =/= cycles filters (showing closed and
+merged tickets in a collapsible history group under =active= so you can
+expand them with =RET=/=TAB=/=SPC=, edit their criteria, and re-run flawed
+loops, or showing a styled empty-state guide when nothing matches), and
+=RET= opens the detail panel =[Ticket] [Log] [Diff] [Try] [Review]= (=TAB=,
+=S-TAB=, =1=-=5= in read-only buffers; =C-c p= prefix inside editable or
+interactive buffers). Moving point in the dashboard follows along, =q= (or
+=C-c p d=) goes back to the dashboard, and =Q= (or =C-c p q=) closes the
+panel.
+
+Help menu: pressing =?= (=potato-menu=) opens an instant, in-memory English
+transient help menu (=potato--transient-menu=, up to 20 essential single-key
+actions, fitting within 100 columns) organized into four workflow-ordered
+sections: *Operation Modes / Create* (documenting =MISSION=, =SPIKE=, =FEAT=,
+and =FIX= with their purpose and workflow stages), *Workflow*, *Inspect &
+Deliver*, and *Dashboard Controls*. Secondary commands remain bound directly
+in =potato-mode-map= (and Spec Kit lives under =S= / =potato-spec-menu=).
+When =transient= is unavailable, =?= falls back to displaying the one-line
+English =potato--key-hint= summary in the echo area.
 
 #+begin_src emacs-lisp -i :tangle potato/potato.el :mkdirp yes :comments no :padline no :noweb no :eval no
 ;;; potato.el --- Local software factory dashboard for Emacs -*- lexical-binding: t; -*-
@@ -2340,6 +2354,7 @@ dashboard follows along, =q= (or =C-c p d=) goes back to the dashboard, and
 (declare-function transient-define-prefix "transient" (name arglist &rest args))
 (declare-function transient-prefix "transient" (&rest args))
 (declare-function transient-setup "transient" (&rest args))
+(declare-function transient-quit-one "transient" ())
 (declare-function vterm "vterm" (&optional arg))
 (declare-function vterm-send-string "vterm" (string &optional paste-p))
 (declare-function vterm-send-return "vterm" ())
@@ -2702,6 +2717,15 @@ resume command of the ticket's agent from profiles.conf."
   "Face for key shortcuts highlighted in the dashboard empty state."
   :group 'potato)
 
+(defface potato-history-header
+  '((((class color) (min-colors 88) (background dark))
+     :foreground "#729fcf" :background "#16202a" :weight bold)
+    (((class color) (min-colors 88) (background light))
+     :foreground "#1a4b8c" :background "#e8f0fe" :weight bold)
+    (t :inherit font-lock-keyword-face :weight bold))
+  "Face for the collapsible closed/merged history section header row."
+  :group 'potato)
+
 (defvar-local potato--root nil
   "Repository root associated with this dashboard buffer.")
 
@@ -2737,6 +2761,15 @@ resume command of the ticket's agent from profiles.conf."
 
 (defvar-local potato--delivery "local"
   "Delivery mode for this repository: \"local\" or \"pr\".")
+
+(defvar-local potato--adopted t
+  "Non-nil when the dashboard repository has been adopted by potato.")
+
+(defconst potato--history-row-id 'potato--history-section
+  "Tabulated-list entry ID used for the collapsible closed/merged history row.")
+
+(defvar-local potato--history-expanded nil
+  "Non-nil when closed/merged tickets are expanded in the `active' view.")
 
 (defvar-local potato--header-cache nil
   "Cached dashboard header entry as (KEY-VEC . RENDERED-STRING).")
@@ -2783,8 +2816,8 @@ same folder basename already points to a different repository."
   "Active ticket filter: `active', `review', kind, or `all'.")
 
 (defconst potato--key-hint
-  "i mission  p spike  n feat  b fix  SPC next  L learn  / filter  ? menu"
-  "One-line key hint shown in the dashboard header.")
+  "i mission  p spike  n feat  b fix  SPC next  RET panel  / filter  ? help"
+  "One-line English key hint shown in the dashboard header and `?` fallback.")
 
 (defconst potato--key-hint-compact
   "SPC next  / filter  ? menu"
@@ -2954,10 +2987,26 @@ Each plist has :id :state :approved :agent :attempts :branch :session-id
   (let ((st (string-trim (or (ignore-errors (potato--call-sync root "gate-status")) "yes"))))
     (member (downcase st) '("yes" "true"))))
 
+(defun potato--history-item-p (item)
+  "Return non-nil when status ITEM is in a `merged' or `closed' state."
+  (member (plist-get item :state) '("merged" "closed")))
+
+(defun potato--history-items (items)
+  "Return the closed and merged history items from ITEMS in order."
+  (seq-filter #'potato--history-item-p items))
+
+(defun potato--history-row-id-p (id)
+  "Return non-nil if ID is the collapsible history header row sentinel."
+  (eq id potato--history-row-id))
+
+(defun potato--on-history-row-p ()
+  "Return non-nil if point is on the collapsible closed/merged header row."
+  (potato--history-row-id-p (tabulated-list-get-id)))
+
 (defun potato--filtered-items (items)
   "Filter ITEMS according to `potato--filter'."
   (pcase potato--filter
-    ('active  (seq-remove (lambda (it) (member (plist-get it :state) '("merged" "closed"))) items))
+    ('active  (seq-remove #'potato--history-item-p items))
     ('review  (seq-filter (lambda (it) (member (plist-get it :state) '("ready" "resolved" "gate-failed" "conflict"))) items))
     ('mission (seq-filter (lambda (it) (equal (potato--normalize-kind (plist-get it :kind)) "mission")) items))
     ('spike   (seq-filter (lambda (it) (equal (potato--normalize-kind (plist-get it :kind)) "spike")) items))
@@ -3088,7 +3137,11 @@ Each plist has :id :state :approved :agent :attempts :branch :session-id
     (when (> inv 0)    (push (propertize (format "%d probing" inv) 'face 'potato-counter-probing) parts))
     (when (> queued 0) (push (propertize (format "%d queued" queued) 'face 'potato-counter-queued) parts))
     (when (> done 0)
-      (push (propertize (format "%d %s" done (if (eq potato--filter 'active) "hidden" "closed"))
+      (push (propertize (format "%d %s" done
+                                (if (and (eq potato--filter 'active)
+                                         (not potato--history-expanded))
+                                    "hidden"
+                                  "closed"))
                         'face 'potato-counter-done)
             parts))
     (if parts
@@ -3113,6 +3166,9 @@ Each plist has :id :state :approved :agent :attempts :branch :session-id
   "Compute the uncached dashboard header line string for window WIDTH."
   (let* ((max-w (max 10 (1- width)))
          (sep (propertize " │ " 'face 'potato-header-separator))
+         (adopt-warn (if potato--adopted
+                         ""
+                       (propertize "[NOT ADOPTED: run potato-adopt-repo (A)]" 'face 'warning)))
          (repo (potato--format-repo-context))
          (active (potato--active-ops-badge potato--root))
          (warns (string-join
@@ -3129,7 +3185,7 @@ Each plist has :id :state :approved :agent :attempts :branch :session-id
          (hint-full (propertize potato--key-hint 'face 'potato-key-hint))
          (hint-short (propertize potato--key-hint-compact 'face 'potato-key-hint))
          (core (string-join
-                (cl-remove-if #'string-empty-p (list repo active warns flt))
+                (cl-remove-if #'string-empty-p (list adopt-warn repo active warns flt))
                 " "))
          (with-counts (if (string-empty-p counts)
                           core
@@ -3139,8 +3195,6 @@ Each plist has :id :state :approved :agent :attempts :branch :session-id
                 (concat with-counts sep hint-full))
                ((<= (+ (string-width with-counts) (string-width sep) (string-width hint-short)) max-w)
                 (concat with-counts sep hint-short))
-               ((<= (string-width with-counts) max-w)
-                with-counts)
                (t with-counts))))
     (truncate-string-to-width txt max-w nil nil "...")))
 
@@ -3154,18 +3208,22 @@ Each plist has :id :state :approved :agent :attempts :branch :session-id
              (eql (aref ckey 0) potato--state-gen)
              (eq (aref ckey 1) potato--filter)
              (equal (aref ckey 2) potato--repo-label)
-             (eq (aref ckey 3) potato--no-commits)
-             (eq (aref ckey 4) potato--gate-approved)
-             (eq (aref ckey 5) potato--items)
-             (eq (aref ckey 6) potato--live-ops)
-             (eql (aref ckey 7) w))
+             (eq (aref ckey 3) potato--adopted)
+             (eq (aref ckey 4) potato--no-commits)
+             (eq (aref ckey 5) potato--gate-approved)
+             (eq (aref ckey 6) potato--history-expanded)
+             (eq (aref ckey 7) potato--items)
+             (eq (aref ckey 8) potato--live-ops)
+             (eql (aref ckey 9) w))
         (cdr cached)
       (let ((rendered (potato--render-header-text w))
             (new-key (vector potato--state-gen
                              potato--filter
                              potato--repo-label
+                             potato--adopted
                              potato--no-commits
                              potato--gate-approved
+                             potato--history-expanded
                              potato--items
                              potato--live-ops
                              w)))
@@ -3190,11 +3248,15 @@ Each plist has :id :state :approved :agent :attempts :branch :session-id
          (branch (or (and (nth 1 info) (not (string-empty-p (nth 1 info))) (nth 1 info)) "?"))
          (delivery (let ((d (nth 4 info)))
                      (if (member d '("pr" "local")) d "local")))
-         (delivery-label (if (equal delivery "pr") "github" "local")))
+         (delivery-label (if (equal delivery "pr") "github" "local"))
+         (adopted-field (nth 5 info)))
     (setq-local potato--repo-name name)
     (setq-local potato--repo-branch branch)
     (setq-local potato--no-commits (equal (nth 3 info) "no"))
     (setq-local potato--delivery delivery)
+    (setq-local potato--adopted
+                (not (and (stringp adopted-field)
+                          (equal (downcase (string-trim adopted-field)) "no"))))
     (setq-local potato--repo-label
                 (format "%s (%s) [%s · %s]"
                         name branch (or potato--agent-label "?") delivery-label))
@@ -3306,7 +3368,8 @@ Never changes `selected-window' or steals focus."
                                     items)))
             (setq potato--panel nil))
           (potato--bump-state-gen)
-          (potato--print-keeping-position))))
+          (potato--print-keeping-position)
+          (force-mode-line-update))))
     (potato--sync-timer)))
 
 (defun potato--on-window-change (frame)
@@ -3436,10 +3499,21 @@ Keeps text properties (faces); the last column is left untouched."
       (propertize (if (string-empty-p prog) "in progress..." prog)
                   'face 'potato-check-progress))
      ((equal state "merged")
-      (propertize (if (not (member pr '("-" ""))) (format "PR %s ✓" pr) "merged ✓")
-                  'face 'potato-state-merged))
+      (cond
+       ((and (not (equal kind "mission")) (equal appr "unrefined"))
+        (propertize "unrefined" 'face 'potato-check-warn))
+       ((and (not (equal kind "mission")) (not (equal appr "yes")))
+        (propertize "edited · unapproved" 'face 'potato-approved-no))
+       (t
+        (propertize (if (not (member pr '("-" ""))) (format "PR %s ✓" pr) "merged ✓")
+                    'face 'potato-state-merged))))
      ((equal state "closed")
-      (propertize "no code" 'face 'potato-state-closed))
+      (cond
+       ((and (not (equal kind "mission")) (equal appr "unrefined"))
+        (propertize "unrefined" 'face 'potato-check-muted))
+       ((and (not (equal kind "mission")) (not (equal appr "yes")))
+        (propertize "edited · unapproved" 'face 'potato-approved-no))
+       (t (propertize "no code" 'face 'potato-state-closed))))
      ((equal kind "mission")
       (pcase state
         ("resolved" (propertize "root cause ✓" 'face 'potato-check-ok))
@@ -3479,8 +3553,20 @@ Keeps text properties (faces); the last column is left untouched."
         (propertize "f follow log" 'face 'potato-check-progress)
       (pcase state
         ("running" (propertize "f follow log" 'face 'potato-check-progress))
-        ("merged" (propertize "d view diff" 'face 'potato-next-muted))
-        ("closed" (propertize "RET read report" 'face 'potato-next-muted))
+        ("merged"
+         (cond
+          ((and (not (equal kind "mission")) (equal appr "unrefined"))
+           (propertize "c refine · r rerun" 'face 'potato-next-action))
+          ((and (not (equal kind "mission")) (not (equal appr "yes")))
+           (propertize "a approve · r rerun" 'face 'potato-next-warn))
+          (t (propertize "d diff · RET edit · r rerun" 'face 'potato-next-muted))))
+        ("closed"
+         (cond
+          ((and (not (equal kind "mission")) (equal appr "unrefined"))
+           (propertize "c refine · r rerun" 'face 'potato-next-action))
+          ((and (not (equal kind "mission")) (not (equal appr "yes")))
+           (propertize "a approve · r rerun" 'face 'potato-next-warn))
+          (t (propertize "RET edit · r rerun" 'face 'potato-next-muted))))
         ("conflict" (propertize "r resolve conflict" 'face 'potato-next-warn))
         ("gate-failed" (propertize "l log · L learn · r" 'face 'potato-next-warn))
         ("investigating" (propertize "r probe · P promote" 'face 'potato-state-investigating))
@@ -3500,22 +3586,71 @@ Keeps text properties (faces); the last column is left untouched."
           (t (propertize "r run" 'face 'potato-next-ready))))
         (_ (propertize "RET open" 'face 'potato-next-muted))))))
 
+(defun potato--item-entry (item)
+  "Build one `tabulated-list-entries' element from parsed status ITEM."
+  (let ((id (plist-get item :id))
+        (kind (potato--normalize-kind (plist-get item :kind)))
+        (title (or (plist-get item :title) (plist-get item :id))))
+    (list id
+          (potato--fit-row
+           (vector
+            (potato--kind-badge kind)
+            (potato--phase-cell item)
+            title
+            (potato--check-cell item)
+            (potato--next-cell item))))))
+
+(defun potato--history-header-entry (count)
+  "Build the collapsible closed/merged section header row for COUNT items."
+  (let* ((expanded potato--history-expanded)
+         (glyph (if expanded "▾" "▸"))
+         (label (format "%s Closed & merged (%d)" glyph count))
+         (state-txt (if expanded "expanded" "collapsed"))
+         (count-txt (format "%d ticket%s" count (if (= count 1) "" "s")))
+         (hint (if expanded
+                   "RET/TAB collapse · edit or rerun below"
+                 "RET/TAB expand to edit or rerun")))
+    (list potato--history-row-id
+          (potato--fit-row
+           (vector
+            (propertize (format "%s OLD" glyph) 'face 'potato-history-header)
+            (propertize state-txt 'face 'potato-history-header)
+            (propertize label 'face 'potato-history-header)
+            (propertize count-txt 'face 'potato-history-header)
+            (propertize hint 'face 'potato-history-header))))))
+
 (defun potato--entries-from-items (items)
-  "Build 5-column `tabulated-list-entries' from parsed status ITEMS."
-  (mapcar
-   (lambda (item)
-     (let ((id (plist-get item :id))
-           (kind (potato--normalize-kind (plist-get item :kind)))
-           (title (or (plist-get item :title) (plist-get item :id))))
-       (list id
-             (potato--fit-row
-              (vector
-               (potato--kind-badge kind)
-               (potato--phase-cell item)
-               title
-               (potato--check-cell item)
-               (potato--next-cell item))))))
-   (potato--filtered-items items)))
+  "Build 5-column `tabulated-list-entries' from parsed status ITEMS.
+In the default `active' view, appends a collapsible closed/merged section
+header whenever closed or merged tickets exist."
+  (let ((rows (mapcar #'potato--item-entry (potato--filtered-items items))))
+    (if (eq potato--filter 'active)
+        (let ((history (potato--history-items items)))
+          (if history
+              (append rows
+                      (list (potato--history-header-entry (length history)))
+                      (when potato--history-expanded
+                        (mapcar #'potato--item-entry history)))
+            rows))
+      rows)))
+
+(defun potato-toggle-history ()
+  "Toggle expansion of the collapsible closed/merged tickets section."
+  (interactive)
+  (unless (eq potato--filter 'active)
+    (user-error "Collapsible history is shown in the active view (press / to switch filter)"))
+  (let ((history (potato--history-items potato--items)))
+    (unless history
+      (user-error "No closed or merged tickets to show"))
+    (setq potato--history-expanded (not potato--history-expanded))
+    (setq potato--header-cache nil)
+    (potato--bump-state-gen)
+    (setq tabulated-list-entries (potato--entries-from-items potato--items))
+    (potato--print-keeping-position)
+    (force-mode-line-update)
+    (message "potato: closed/merged history %s (%d)"
+             (if potato--history-expanded "expanded" "collapsed")
+             (length history))))
 
 (defun potato-cycle-filter ()
   "Cycle filter: active -> review -> mission -> spike -> feat -> fix -> all."
@@ -3574,10 +3709,15 @@ or when no agent is configured."
 
 (defun potato--current-ticket-id ()
   "Return the ticket ID at point or signal a clean `user-error'."
-  (or (tabulated-list-get-id)
-      (if (null tabulated-list-entries)
-          (user-error "No tickets available in this view")
-        (user-error "No ticket on this line"))))
+  (let ((id (tabulated-list-get-id)))
+    (cond
+     ((potato--history-row-id-p id)
+      (user-error "Closed/merged history header: press RET, TAB, or SPC to toggle"))
+     ((stringp id) id)
+     ((null tabulated-list-entries)
+      (user-error "No tickets available in this view"))
+     (t
+      (user-error "No ticket on this line")))))
 
 (defun potato--find-item (id)
   "Return cached status plist for ticket ID, or nil."
@@ -3883,6 +4023,7 @@ never split, never replaces the dashboard and survives
 (defun potato--show-other (buffer &optional select)
   "Show BUFFER (not a ticket view) in the panel; select it when SELECT."
   (setq potato--panel nil)
+  (potato--bump-state-gen)
   (potato--show buffer select))
 
 (defun potato--file-buffer (file &optional read-only)
@@ -4093,40 +4234,45 @@ so they keep their normal keys and use the `C-c p' prefix instead."
                (hint-full (propertize
                            (if ro-keys
                                "TAB/1-5 tabs  q dashboard  Q close"
-                             "C-c p 1-5 tabs  C-c p d dashboard  C-c p q close")
+                             "C-c p 1-5/n/p tabs  C-c p d dashboard  C-c p q close")
                            'face 'potato-key-hint))
-               (hint-med (propertize
-                          (if ro-keys
-                              "TAB/1-5 q/Q"
-                            "C-c p d  C-c p q  C-c p 1-5")
-                          'face 'potato-key-hint))
-               (hint-min (propertize
-                          (if ro-keys "q/Q" "C-c p d/q/1-5")
-                          'face 'potato-key-hint))
+               (hint-compact (propertize
+                              (if ro-keys
+                                  "TAB/1-5 tabs q back Q close"
+                                "C-c p 1-5 tabs C-c p d back C-c p q close")
+                              'face 'potato-key-hint))
                (meta-str (or meta ""))
                (txt (cond
                      ((<= (+ (string-width ident) (string-width meta-str) 2
                              (string-width tabs) (string-width sep) (string-width hint-full))
                           max-w)
                       (concat ident meta-str "  " tabs sep hint-full))
-                     ((<= (+ (string-width ident) (string-width meta-str) 2
-                             (string-width tabs) 2 (string-width hint-med))
+                     ((<= (+ (string-width ident) 2
+                             (string-width tabs) (string-width sep) (string-width hint-full))
                           max-w)
-                      (concat ident meta-str "  " tabs "  " hint-med))
-                     ((<= (+ (string-width ident) 2 (string-width tabs) 2 (string-width hint-med))
+                      (concat ident "  " tabs sep hint-full))
+                     ((<= (+ (string-width ident) 1
+                             (string-width tabs) 1 (string-width hint-compact))
                           max-w)
-                      (concat ident "  " tabs "  " hint-med))
-                     ((<= (+ (string-width ident) 1 (string-width tabs) 1 (string-width hint-min))
+                      (concat ident " " tabs " " hint-compact))
+                     ((<= (+ 1 (string-width tabs) 1 (string-width hint-full))
                           max-w)
-                      (concat ident " " tabs " " hint-min))
+                      (concat " " tabs " " hint-full))
+                     ((<= (+ 1 (string-width tabs) 1 (string-width hint-compact))
+                          max-w)
+                      (concat " " tabs " " hint-compact))
                      (t (concat ident " " tabs)))))
           (truncate-string-to-width txt max-w nil nil "..."))
-      (let* ((title (propertize (format " %s" (buffer-name)) 'face 'potato-header-repo))
-             (hint (propertize (if ro-keys
+      (let* ((hint (propertize (if ro-keys
                                    "q dashboard  Q close"
                                  "C-c p d dashboard  C-c p q close")
                                'face 'potato-key-hint))
-             (txt (concat title sep hint)))
+             (title-full (concat (propertize (format " %s" (buffer-name)) 'face 'potato-header-repo)
+                                 (propertize " · potato panel" 'face 'potato-header-meta)))
+             (title-short (propertize " potato panel" 'face 'potato-header-repo))
+             (txt (if (<= (+ (string-width title-full) 3 (string-width hint)) max-w)
+                      (concat title-full "   " hint)
+                    (concat title-short "   " hint))))
         (truncate-string-to-width txt max-w nil nil "...")))))
 
 (defun potato--panel-header ()
@@ -4256,7 +4402,7 @@ interactive buffers (ticket `.org', comint Try) use the C-c p prefix instead.")
   (when (and potato-follow-point potato--panel
              (window-live-p (potato--panel-window)))
     (let ((id (tabulated-list-get-id)))
-      (when (and id (not (equal id (nth 1 potato--panel))))
+      (when (and (stringp id) (not (equal id (nth 1 potato--panel))))
         (when (timerp potato--follow-timer) (cancel-timer potato--follow-timer))
         (setq potato--follow-timer
               (run-with-idle-timer 0.2 nil #'potato--follow-apply (current-buffer)))))))
@@ -4267,7 +4413,7 @@ interactive buffers (ticket `.org', comint Try) use the C-c p prefix instead.")
   (when (buffer-live-p buf)
     (with-current-buffer buf
       (let ((id (tabulated-list-get-id)))
-        (when (and id potato--panel (not (equal id (nth 1 potato--panel)))
+        (when (and (stringp id) potato--panel (not (equal id (nth 1 potato--panel)))
                    (window-live-p (potato--panel-window)))
           (potato--panel-show potato--root id (nth 2 potato--panel)))))))
 
@@ -4576,11 +4722,14 @@ alone would leave window points at the top of the buffer."
     (potato--open-last-path out t)))
 
 (defun potato-open-ticket (&optional id)
-  "Open the private ticket file for ID (or ticket at point)."
+  "Open the private ticket file for ID (or ticket at point).
+On the collapsible closed/merged history header row, toggles the section."
   (interactive)
-  (let* ((root (potato--resolve-root))
-         (tid (or id (potato--current-ticket-id))))
-    (potato--panel-show root tid 'ticket t)))
+  (if (and (null id) (potato--on-history-row-p))
+      (potato-toggle-history)
+    (let* ((root (potato--resolve-root))
+           (tid (or id (potato--current-ticket-id))))
+      (potato--panel-show root tid 'ticket t))))
 
 (defun potato-refine-ticket (&optional id)
   "Run Phase 2 refine (read-only) on ID (or ticket at point) and open it."
@@ -4602,19 +4751,28 @@ alone would leave window points at the top of the buffer."
          (id (potato--current-ticket-id))
          (out (string-trim (potato--call-sync root "approve" id "--toggle"))))
     (message "%s" out)
-    (potato--refresh-if-live)
+    (potato--refresh-root-sync root id)
     (when (and (string-match-p "CRITERIA_APPROVED=yes" out)
                (y-or-n-p (format "Criteria approved for %s. Run now? " id)))
       (potato-run-ticket))))
 
-(defun potato-run-ticket ()
-  "Run the ticket at point (read-only probe for MISSION, two-phase for FEAT/FIX)."
+(defun potato-run-ticket (&optional skip-history-confirm)
+  "Run the ticket at point (read-only probe for MISSION, two-phase for FEAT/FIX).
+When invoked on a `merged' or `closed' ticket, prompts for confirmation
+before re-entering the active loop unless SKIP-HISTORY-CONFIRM is non-nil."
   (interactive)
   (let* ((root (potato--resolve-root))
          (id (potato--current-ticket-id))
          (item (potato--find-item id))
          (kind (or (plist-get item :kind) "feat"))
+         (state (plist-get item :state))
          (appr (plist-get item :approved)))
+    (when (and (not skip-history-confirm)
+               (member state '("merged" "closed"))
+               (not (y-or-n-p
+                     (format "Ticket %s is already %s. Re-run it in a new loop? "
+                             id state))))
+      (user-error "Cancelled re-running %s" id))
     (cond
      ((equal kind "mission")
       (let ((agent (potato--read-agent (format "Agent to probe mission %s" id) root)))
@@ -4627,7 +4785,7 @@ alone would leave window points at the top of the buffer."
           (progn
             (potato--call-sync root "approve-gate")
             (potato-refresh)
-            (potato-run-ticket))
+            (potato-run-ticket t))
         (potato--open-check-script root)))
      ((equal appr "unrefined")
       (message "potato: %s is unrefined — running Phase 2 refine first..." id)
@@ -4637,10 +4795,10 @@ alone would leave window points at the top of the buffer."
           (progn
             (potato--call-sync root "approve" id)
             (potato-refresh)
-            (potato-run-ticket))
+            (potato-run-ticket t))
         (potato-open-ticket id)))
      (t
-      (let* ((is-conflict (equal (plist-get item :state) "conflict"))
+      (let* ((is-conflict (equal state "conflict"))
              (prompt (if is-conflict
                          (format "Agent to resolve conflicts for %s" id)
                        (format "Agent for %s" id)))
@@ -4651,36 +4809,47 @@ alone would leave window points at the top of the buffer."
         (run-with-timer 0.4 nil #'potato--refresh-if-live))))))
 
 (defun potato-next-step ()
-  "Execute the recommended next action (Next) for the ticket at point."
+  "Execute the recommended next action (Next) for the ticket at point.
+On the collapsible closed/merged history header row, toggles the section."
   (interactive)
-  (let* ((id (potato--current-ticket-id))
-         (item (or (potato--find-item id)
-                   (user-error "Ticket %s not found; press g to refresh" id)))
-         (kind (or (plist-get item :kind) "feat"))
-         (state (plist-get item :state))
-         (appr (or (plist-get item :approved) "no"))
-         (try (or (plist-get item :try) "-")))
-    (cond
-     ((equal state "running") (potato-follow-log))
-     ((equal state "merged") (potato-open-diff))
-     ((equal state "closed") (potato-open-ticket id))
-     ((equal kind "mission")
-      (if (equal state "resolved")
-          (call-interactively #'potato-promote-ticket)
-        (potato-run-ticket)))
-     ((equal state "gate-failed") (potato-open-log))
-     ((equal state "conflict") (potato-run-ticket))
-     ((equal state "ready")
+  (if (potato--on-history-row-p)
+      (potato-toggle-history)
+    (let* ((id (potato--current-ticket-id))
+           (item (or (potato--find-item id)
+                     (user-error "Ticket %s not found; press g to refresh" id)))
+           (kind (or (plist-get item :kind) "feat"))
+           (state (plist-get item :state))
+           (appr (or (plist-get item :approved) "no"))
+           (try (or (plist-get item :try) "-")))
       (cond
-       ((or (equal try "need") (equal kind "spike")) (potato-try-ticket))
-       (t (potato-merge-ticket))))
-     ((equal state "queued")
-      (cond
-       ((equal kind "spike") (potato-run-ticket))
-       ((equal appr "unrefined") (potato-refine-ticket id))
-       ((not (equal appr "yes")) (potato-toggle-approve))
-       (t (potato-run-ticket))))
-     (t (potato-open-ticket id)))))
+       ((equal state "running") (potato-follow-log))
+       ((equal state "merged")
+        (cond
+         ((and (not (equal kind "mission")) (equal appr "unrefined")) (potato-refine-ticket id))
+         ((and (not (equal kind "mission")) (not (equal appr "yes"))) (potato-toggle-approve))
+         (t (potato-open-diff))))
+       ((equal state "closed")
+        (cond
+         ((and (not (equal kind "mission")) (equal appr "unrefined")) (potato-refine-ticket id))
+         ((and (not (equal kind "mission")) (not (equal appr "yes"))) (potato-toggle-approve))
+         (t (potato-open-ticket id))))
+       ((equal kind "mission")
+        (if (equal state "resolved")
+            (call-interactively #'potato-promote-ticket)
+          (potato-run-ticket)))
+       ((equal state "gate-failed") (potato-open-log))
+       ((equal state "conflict") (potato-run-ticket))
+       ((equal state "ready")
+        (cond
+         ((or (equal try "need") (equal kind "spike")) (potato-try-ticket))
+         (t (potato-merge-ticket))))
+       ((equal state "queued")
+        (cond
+         ((equal kind "spike") (potato-run-ticket))
+         ((equal appr "unrefined") (potato-refine-ticket id))
+         ((not (equal appr "yes")) (potato-toggle-approve))
+         (t (potato-run-ticket))))
+       (t (potato-open-ticket id))))))
 
 (defun potato-run-all ()
   "Run all approved queued tickets whose dependencies are merged."
@@ -5179,9 +5348,10 @@ With prefix argument BROWSE, open the rules.d directory in dired instead."
 
 (with-eval-after-load 'transient
   (transient-define-prefix potato-spec-menu ()
-    "Spec Kit (big features) & fast spike menu for potato-phy."
-    [["Fast Spike vs. Full Spec Kit (private via .git/info/exclude)"
-      ("f" "Fast spike (low ceremony)" potato-quick-prototype)
+    "Spec Kit (large features) and quick spike menu for potato-phy."
+    [["Quick Spike vs. Full Spec Kit (private via .git/info/exclude)"
+      :pad-keys t
+      ("f" "Quick spike (low ceremony)" potato-quick-prototype)
       ("i" "Init Spec Kit (pick integration)" potato-spec-init)
       ("C" "Constitution" potato-spec-constitution)
       ("n" "New feature (specify)" potato-spec-new)
@@ -5190,51 +5360,40 @@ With prefix argument BROWSE, open the rules.d directory in dired instead."
       ("t" "Generate tasks" potato-spec-tasks)
       ("T" "Convert tasks -> tickets" potato-spec-to-tickets)]])
   (transient-define-prefix potato--transient-menu ()
-    "Quick menu for potato-phy v3."
-    [["Create & Flow"
-      ("SPC" "Recommended next step" potato-next-step)
-      ("i" "New MISSION (investigate with SYSTEM.md)" potato-new-mission)
-      ("p" "New SPIKE (quick experiment)" potato-quick-prototype)
-      ("n" "New FEAT (feature)" potato-new-ticket)
-      ("b" "New FIX (bug / reproduce-first)" potato-new-fix)
-      ("P" "Promote MISSION/SPIKE -> FIX/FEAT/SPIKE" potato-promote-ticket)
-      ("C" "Close without merging code" potato-close-ticket)
-      ("S" "Spec Kit menu (large architecture)" potato-spec-menu)
-      ("RET" "Open detail panel (TAB/1-5)" potato-open-ticket)
-      ("/" "Cycle filter (active/review/kind/all)" potato-cycle-filter)
-      ("g" "Refresh" potato-refresh)]
-     ["Run, Try & Inspect"
-      ("c" "Refine criteria (read-only)" potato-refine-ticket)
-      ("a" "Approve criteria" potato-toggle-approve)
-      ("r" "Run / probe mission" potato-run-ticket)
-      ("R" "Run approved queue" potato-run-all)
-      ("t" "Try live (C-u shows output)" potato-try-ticket)
-      ("V" "Automated runtime smoke check" potato-verify-runtime)
-      ("X" "Diff-scoped mutation testing" potato-mutate-ticket)
-      ("l" "View log in panel" potato-open-log)
-      ("f" "Follow live log" potato-follow-log)
-      ("s" "Resume session in terminal" potato-open-session)
-      ("T" "Browse worktree (dired)" potato-browse-worktree)
-      ("y" "Toggle TRY required/auto" potato-toggle-try-required)
-      ("k" "Delete ticket" potato-delete-ticket)]
-     ["Deliver, Learn & Repo"
-      ("m" "Deliver (PR in github / local merge; C-u local)" potato-merge-ticket)
-      ("H" "Import GitHub Issue or PR" potato-gh-import)
-      ("Y" "Sync PR reviews and CI checks" potato-pr-sync)
-      ("L" "Learn from failure -> rule or skill" potato-learn-from-ticket)
-      ("u" "Add executable rule (C-u: rules.d)" potato-add-rule)
-      ("E" "Open/create SYSTEM.md (bench & target)" potato-open-system-doc)
-      ("d" "Diff in panel (C-u: magit)" potato-open-diff)
-      ("v" "Review with another agent" potato-review-ticket)
-      ("Q" "Close detail panel" potato-close-panel)
-      ("e" "Open private check.sh" potato-open-gate)
-      ("D" "Draft/improve gate with agent" potato-gate-draft)
-      ("G" "Toggle gate approval" potato-toggle-approve-gate)
+    "Workflow-ordered help menu for potato-phy covering all four operation modes."
+    ["Operation Modes / Create"
+     :pad-keys t
+     ("i" "MISSION  Read-only diagnostic investigation via SYSTEM.md -> promote or close" potato-new-mission)
+     ("p" "SPIKE    Low-ceremony isolated worktree experiment -> try, promote, or merge" potato-quick-prototype)
+     ("n" "FEAT     Full feature lifecycle: Refine -> Approve -> Run -> Gate -> Deliver" potato-new-ticket)
+     ("b" "FIX      Reproduce-first bug/PR fix -> Gate -> Deliver" potato-new-fix)]
+    [["Workflow"
+      :pad-keys t
+      ("SPC" "Next recommended step" potato-next-step)
+      ("r"   "Run agent / probe" potato-run-ticket)
+      ("P"   "Promote mission/spike" potato-promote-ticket)
+      ("C"   "Close without merge" potato-close-ticket)
+      ("S"   "Spec Kit sub-menu" potato-spec-menu)]
+     ["Inspect & Deliver"
+      :pad-keys t
+      ("RET" "Detail panel (TAB/1-5)" potato-open-ticket)
+      ("l"   "Live log in panel" potato-open-log)
+      ("d"   "Diff (C-u: magit)" potato-open-diff)
+      ("t"   "Try live (C-u: out)" potato-try-ticket)
+      ("m"   "Deliver (PR / merge)" potato-merge-ticket)]
+     ["Dashboard Controls"
+      :pad-keys t
+      ("/" "Cycle filter" potato-cycle-filter)
+      ("g" "Refresh dashboard" potato-refresh)
       ("w" "Switch agent" potato-set-agent)
-      ("o" "Switch repository" potato-switch-repo)
-      ("I" "Init new project" potato-init-project)
-      ("A" "Adopt existing repo" potato-adopt-repo)
-      ("M" "Migrate legacy repo to .git/potato" potato-migrate-repo)]]))
+      ("o" "Switch repo" potato-switch-repo)
+      ("k" "Delete ticket" potato-delete-ticket)
+      ("Q" "Close detail panel" potato-close-panel)]]
+    (interactive)
+    (transient-setup 'potato--transient-menu)
+    (let ((map (bound-and-true-p transient--transient-map)))
+      (when (keymapp map)
+        (define-key map (kbd "q") #'transient-quit-one)))))
 
 (defun potato-spec-dispatch ()
   "Open the Spec Kit transient menu, or prompt for a Spec Kit phase."
@@ -5256,7 +5415,7 @@ With prefix argument BROWSE, open the rules.d directory in dired instead."
         ("to-tickets" (call-interactively #'potato-spec-to-tickets))))))
 
 (defun potato-menu ()
-  "Open the transient menu for potato-phy, or show a short key summary."
+  "Open the potato-phy help menu, or show the English key summary in the echo area."
   (interactive)
   (require 'transient nil t)
   (if (fboundp 'potato--transient-menu)
@@ -5282,6 +5441,8 @@ With prefix argument BROWSE, open the rules.d directory in dired instead."
     (define-key map (kbd "Y") #'potato-pr-sync)
     (define-key map (kbd "S") #'potato-spec-dispatch)
     (define-key map (kbd "RET") #'potato-open-ticket)
+    (define-key map (kbd "TAB") #'potato-toggle-history)
+    (define-key map (kbd "<tab>") #'potato-toggle-history)
     (define-key map (kbd "a") #'potato-toggle-approve)
     (define-key map (kbd "c") #'potato-refine-ticket)
     (define-key map (kbd "r") #'potato-run-ticket)
@@ -5458,7 +5619,7 @@ Two-phase ticket workflow (4 work types: FEAT, FIX, SPIKE, MISSION):
                                     Approve proposed criteria (hash-locked; edits reset approval)
   ticket-path <ticket>              Print the absolute path to a ticket file
   delete <ticket> [--force]         Delete a ticket: file, state, logs, prompts, reviews, worktree, branch
-  repo-info                         Print repo name, branch, path, has_commits, and delivery mode (TSV)
+  repo-info                         Print repo name, branch, path, has_commits, delivery mode, and adopted status (TSV)
   agents [--plain]                  List AI adapters (repo, ~/.config/potato/agents.conf, shipped agents.conf)
   agent [--agent X] [--field F]     Show the resolved agent and its profile (integration, skills, resume, renderer)
   set-agent <name> [--repo]         Persist the agent in ~/.config/potato/config (or repo default_agent)
@@ -5591,10 +5752,13 @@ require_repo() {
 
 load_repo_config() {
   local conf=""
+  REPO_ADOPTED="no"
   if [[ -f "$CONFIG_FILE" ]]; then
     conf="$CONFIG_FILE"
+    REPO_ADOPTED="yes"
   elif [[ -f "$REPO_ROOT/factory.conf" ]]; then
     conf="$REPO_ROOT/factory.conf"
+    REPO_ADOPTED="yes"
   fi
 
   REPO_LANG="$(kv_get "$conf" language "generic")"
@@ -7197,12 +7361,12 @@ cmd_delete() {
   info "Deleted ticket $id (ticket file, state, logs, prompts, reviews, worktree and branch)."
 }
 
-# factory repo-info: name<TAB>branch<TAB>path<TAB>has_commits(yes|no)<TAB>delivery(local|pr)
+# factory repo-info: name<TAB>branch<TAB>path<TAB>has_commits(yes|no)<TAB>delivery(local|pr)<TAB>adopted(yes|no)
 cmd_repo_info() {
   require_repo
   local branch
   branch="$(git -C "$REPO_ROOT" symbolic-ref --short -q HEAD || git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo "?")"
-  printf '%s\t%s\t%s\t%s\t%s\n' "$(basename "$REPO_ROOT")" "$branch" "$REPO_ROOT" "$(has_commits && echo yes || echo no)" "${REPO_DELIVERY:-local}"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(basename "$REPO_ROOT")" "$branch" "$REPO_ROOT" "$(has_commits && echo yes || echo no)" "${REPO_DELIVERY:-local}" "${REPO_ADOPTED:-no}"
 }
 
 # Resolve the try command for worktree WT: repo config try_cmd, else detect
@@ -7884,6 +8048,18 @@ cmd_run() {
 
   require_commits
 
+  if [[ "$prev_state" == "merged" || "$prev_state" == "closed" ]]; then
+    # Re-entering the active loop: recreate a fresh worktree and branch from current HEAD.
+    merge_commit=""
+    if [[ -d "$WORKTREE_DIR/$id" ]]; then
+      git -C "$REPO_ROOT" worktree remove --force "$WORKTREE_DIR/$id" >/dev/null 2>&1 || rm -rf "$WORKTREE_DIR/$id"
+    fi
+    git -C "$REPO_ROOT" worktree prune >/dev/null 2>&1 || true
+    if git -C "$REPO_ROOT" show-ref --verify --quiet "refs/heads/$branch"; then
+      git -C "$REPO_ROOT" branch -D "$branch" >/dev/null 2>&1 || true
+    fi
+  fi
+
   worktree="$(ensure_worktree "$id")"
 
   local conflict_files=""
@@ -8223,9 +8399,7 @@ cmd_status() {
     lef="$STATE_DIR/$id.last_event"
     title="$(kv_get "$sf" TITLE "$(extract_ticket_title "$f")")"
     state="$(kv_get "$sf" STATE "queued")"
-    if [[ "$state" == "merged" ]]; then
-      appr="yes"
-    elif ! has_refined_criteria "$f"; then
+    if ! has_refined_criteria "$f"; then
       appr="unrefined"
     elif is_ticket_approved "$f"; then
       appr="yes"
@@ -8377,7 +8551,27 @@ cmd_review() {
   branch="factory/$id"
   sf="$STATE_DIR/$id.env"
 
-  git -C "$REPO_ROOT" show-ref --verify --quiet "refs/heads/$branch" || die "Branch $branch does not exist to review."
+  local diff_label="" diff_out=""
+  if git -C "$REPO_ROOT" show-ref --verify --quiet "refs/heads/$branch"; then
+    diff_label="HEAD...$branch"
+    diff_out="$(git -C "$REPO_ROOT" diff "HEAD...$branch")"
+  else
+    local mc
+    mc="$(kv_get "$sf" MERGE_COMMIT "")"
+    if [[ -z "$mc" ]]; then
+      mc="$(git -C "$REPO_ROOT" log --grep="Merge factory/$id:" -n 1 --format=%H 2>/dev/null || true)"
+    fi
+    if [[ -n "$mc" ]] && git -C "$REPO_ROOT" cat-file -e "$mc^{commit}" 2>/dev/null; then
+      diff_label="merge commit ${mc:0:7}"
+      if git -C "$REPO_ROOT" rev-parse --verify "${mc}^1" >/dev/null 2>&1; then
+        diff_out="$(git -C "$REPO_ROOT" diff "${mc}^1" "$mc")"
+      else
+        diff_out="$(git -C "$REPO_ROOT" show "$mc")"
+      fi
+    else
+      die "Neither branch $branch nor a merge commit exists to review for $id."
+    fi
+  fi
 
   local prompt_file="$PROMPT_DIR/${id}-review-${reviewer}.txt"
   local report_file="$REVIEW_DIR/${id}-${reviewer}.md"
@@ -8391,8 +8585,8 @@ cmd_review() {
     printf 'Output a concise Markdown report in English with concrete findings and a verdict.\n\n'
     printf '=== TICKET ===\n'
     cat "$ticket_file"
-    printf '\n=== DIFF (HEAD...%s) ===\n' "$branch"
-    git -C "$REPO_ROOT" diff "HEAD...$branch"
+    printf '\n=== DIFF (%s) ===\n' "$diff_label"
+    printf '%s\n' "$diff_out"
   } > "$prompt_file"
 
   local run_dir="$REPO_ROOT"
@@ -10868,9 +11062,7 @@ def criteria_section(lines):
     return out
 
 
-def approved(lines, state):
-    if state == "merged":
-        return "yes"
+def approved(lines, _state=None):
     sec = criteria_section(lines)
     if not any(CRIT_ITEM.match(l) for l in sec):
         return "unrefined"
