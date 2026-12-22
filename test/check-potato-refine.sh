@@ -361,16 +361,16 @@ emacs -Q --batch --eval "
     ;; AC-005-3: Live indicator during refine (exit 0) and clearing on exit
     ;; ------------------------------------------------------------------
     (funcall assert-eq (substring-no-properties (aref (funcall row-cells \"001-demo\") 1))
-             \"borrador\" \"AC-005-3 initial phase is borrador\")
+             \"draft\" \"AC-005-3 initial phase is draft\")
 
     (let ((proc (potato--run-async root \"refine 001-demo (agy)\"
                                    '(\"refine\" \"001-demo\" \"--agent\" \"agy\"))))
       ;; Immediately while running:
       (funcall assert-true (process-live-p proc) \"AC-005-3 refine proc live\")
       (funcall assert-eq (substring-no-properties (aref (funcall row-cells \"001-demo\") 1))
-               \"refining...\" \"AC-005-3 Fase shows refining... while active\")
+               \"refining...\" \"AC-005-3 Phase shows refining... while active\")
       (funcall assert-eq (substring-no-properties (aref (funcall row-cells \"001-demo\") 4))
-               \"f seguir log\" \"AC-005-3 Siguiente shows follow log while active\")
+               \"f follow log\" \"AC-005-3 Next shows follow log while active\")
       (funcall assert-true (timerp potato--timer) \"AC-005-3 refresh timer started\")
       (funcall assert-true (string-match-p \"1 run\"
                                            (substring-no-properties (potato--summary-badges)))
@@ -395,7 +395,7 @@ emacs -Q --batch --eval "
       ;; Indicator cleared automatically on exit 0
       (funcall assert-true (not (process-live-p proc)) \"AC-005-3 refine proc exited\")
       (funcall assert-eq (substring-no-properties (aref (funcall row-cells \"001-demo\") 1))
-               \"borrador\" \"AC-005-3 Fase cleared after refine exit 0\")
+               \"draft\" \"AC-005-3 Phase cleared after refine exit 0\")
       (funcall assert-true (not (timerp potato--timer))
                \"AC-005-3 timer stopped after refine exit 0\"))
 
@@ -413,7 +413,7 @@ emacs -Q --batch --eval "
                                    '(\"review\" \"001-demo\"))))
       (funcall assert-true (process-live-p proc) \"AC-005-3 review proc live\")
       (funcall assert-eq (substring-no-properties (aref (funcall row-cells \"001-demo\") 1))
-               \"revisando...\" \"AC-005-3 Fase shows revisando... during review\")
+               \"reviewing...\" \"AC-005-3 Phase shows reviewing... during review\")
       (funcall assert-true (timerp potato--timer) \"AC-005-3 timer active during review\")
 
       (let ((deadline (+ (float-time) 5.0)))
@@ -423,7 +423,7 @@ emacs -Q --batch --eval "
 
       (funcall assert-eq (process-exit-status proc) 1 \"AC-005-3 review exited non-zero\")
       (funcall assert-eq (substring-no-properties (aref (funcall row-cells \"001-demo\") 1))
-               \"borrador\" \"AC-005-3 Fase cleared after non-zero exit\")
+               \"draft\" \"AC-005-3 Phase cleared after non-zero exit\")
       (funcall assert-true (not (timerp potato--timer))
                \"AC-005-3 timer stopped after non-zero exit\"))
 
