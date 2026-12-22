@@ -525,8 +525,8 @@ cat > "$work/run-tests.el" <<'EOF'
       (let ((proc (potato--run-async root "refine 001-demo" '("refine" "001-demo"))))
         (with-current-buffer dash-buf
           (cl-letf (((symbol-function 'window-width) (lambda (&rest _) 160)))
-            (test-assert (string-match-p "\\[active: refine 001-demo\\]" (potato--header-text))
-                         "AC-7: header must show active refine op, got: %s" (potato--header-text)))
+            (test-assert (not (string-match-p "\\[active:" (potato--header-text)))
+                         "AC-015-3: header must not show active-op badge, got: %s" (potato--header-text)))
           (test-assert (string-match-p "refining" (buffer-string))
                        "AC-7: ticket row must show refining indicator")
           (test-assert (timerp potato--timer)
@@ -547,15 +547,16 @@ cat > "$work/run-tests.el" <<'EOF'
       (let ((proc (potato--run-async root "gate-draft" '("gate-draft"))))
         (with-current-buffer dash-buf
           (cl-letf (((symbol-function 'window-width) (lambda (&rest _) 160)))
-            (test-assert (string-match-p "\\[active: gate-draft\\]" (potato--header-text))
-                         "AC-7: header must show active gate-draft op")))
+            (test-assert (not (string-match-p "\\[active:" (potato--header-text)))
+                         "AC-015-3: header must not show active gate-draft badge"))
+          (test-assert (potato--live-ops-for-root root)
+                       "AC-7: live gate-draft op must be tracked"))
         (while (process-live-p proc)
           (accept-process-output proc 0.05))
         (sleep-for 0.1)
         (with-current-buffer dash-buf
-          (cl-letf (((symbol-function 'window-width) (lambda (&rest _) 160)))
-            (test-assert (not (string-match-p "\\[active:" (potato--header-text)))
-                         "AC-7: gate-draft indicator must clear on exit"))))
+          (test-assert (null (potato--live-ops-for-root root))
+                       "AC-7: gate-draft live op must clear on exit")))
       (kill-buffer dash-buf)))
   (princ "PASS AC-003-improve-dashboard-7 (live async operation indicators)\n"))
 
@@ -1478,7 +1479,7 @@ cat > "$work/run-tests.el" <<'EOF'
         (test-assert (= quota-spawns 1) "AC-014-4: TTL cache must prevent refetch within 120s")
         ;; Header badge rendered with ok face
         (let ((hdr (potato--render-header-text 200)))
-          (test-assert (string-match-p "\\[5h:93% .* · wk:59%\\]" hdr)
+          (test-assert (string-match-p "\\[quota 93%% (.*) · wk 59%%\\]" hdr)
                        "AC-014-5: header must show quota badge, got: %s" hdr))
         ;; Low quota face check
         (let ((potato--quota '(:5h-pct 15 :5h-reset "2099-12-23T03:24:38Z"
@@ -1489,7 +1490,7 @@ cat > "$work/run-tests.el" <<'EOF'
         ;; Absent quota omits badge cleanly
         (let ((potato--quota nil))
           (test-assert (equal (potato--format-quota-badge) "") "AC-014-5: nil quota -> empty badge")
-          (test-assert (not (string-match-p "5h:" (potato--render-header-text 200)))
+          (test-assert (not (string-match-p "\\[quota " (potato--render-header-text 200)))
                        "AC-014-5: header omits badge when quota is nil"))
         ;; Header cache invalidates when quota values change
         (let ((h1 (potato--header-text)))
@@ -1521,6 +1522,92 @@ cat > "$work/run-tests.el" <<'EOF'
         (kill-buffer dash-buf))))
   (princ "PASS AC-014-investigate-we-can-show-token-usage-reim-3..8 (async quota, TTL, badge, countdown, invariants)\n"))
 
+;; ---------------------------------------------------------------------------
+;; AC-015-1..6: Readable quota formatting (escaped %%) & no active-op header badge
+;; ---------------------------------------------------------------------------
+(defun test-ac-015-quota-format-and-no-active-header ()
+  ;; AC-015-1 & AC-015-2: literal %% escaping for header-line-format and readable text
+  (let* ((now (float-time (encode-time 0 0 0 23 12 2026 t)))
+         ;; 4h25m after now = 2026-12-23T04:25:00Z
+         (potato--quota '(:5h-pct 87 :5h-reset "2026-12-23T04:25:00Z"
+                          :wk-pct 59 :wk-reset "2026-12-29T12:24:38Z"))
+         (badge (potato--format-quota-badge now))
+         (ml (format-mode-line badge))
+         (rendered (if (string-empty-p ml)
+                       (replace-regexp-in-string "%%" "%" badge)
+                     ml)))
+    ;; AC-015-1: literal %% in raw badge (no unescaped % constructs), literal % when rendered
+    (test-assert (equal (substring-no-properties badge) "[quota 87%% (4h25m) · wk 59%%]")
+                 "AC-015-1: raw quota badge must escape %% for header-line-format, got: %s" badge)
+    (test-assert (not (string-match-p "\\(?:\\`\\|[^%]\\)%\\(?:[^%]\\|\\'\\)" badge))
+                 "AC-015-1: raw quota badge must not contain unescaped %%, got: %s" badge)
+    (test-assert (equal rendered "[quota 87% (4h25m) · wk 59%]")
+                 "AC-015-1/AC-015-2: rendered quota must be readable without gluing, got: %s" rendered)
+    (test-assert (not (string-match-p "874h25m" rendered))
+                 "AC-015-1: percentage must never glue to reset duration, got: %s" rendered)
+    ;; AC-015-5: ok face when min(87, 59) >= 50
+    (test-assert (eq (get-text-property 0 'face badge) 'potato-header-quota-ok)
+                 "AC-015-5: >=50%% quota must use potato-header-quota-ok"))
+  ;; AC-015-2: empty countdown omits reset parenthetical
+  (let* ((now (float-time (encode-time 0 0 10 23 12 2026 t)))
+         ;; Missing/empty reset time -> empty countdown
+         (potato--quota '(:5h-pct 87 :5h-reset ""
+                          :wk-pct 35 :wk-reset "2026-12-29T12:24:38Z"))
+         (badge (potato--format-quota-badge now))
+         (ml (format-mode-line badge))
+         (rendered (if (string-empty-p ml)
+                       (replace-regexp-in-string "%%" "%" badge)
+                     ml)))
+    (test-assert (equal (substring-no-properties badge) "[quota 87%% · wk 35%%]")
+                 "AC-015-2: empty countdown raw badge must omit reset parenthetical, got: %s" badge)
+    (test-assert (equal rendered "[quota 87% · wk 35%]")
+                 "AC-015-2: empty countdown must omit reset parenthetical, got: %s" rendered)
+    ;; AC-015-5: warn face when 20 <= min(87, 35) < 50
+    (test-assert (eq (get-text-property 0 'face badge) 'potato-header-quota-warn)
+                 "AC-015-5: 20..49%% quota must use potato-header-quota-warn"))
+  ;; AC-015-5: low face and nil-quota omission
+  (let* ((potato--quota '(:5h-pct 15 :5h-reset "2099-12-23T04:25:00Z"
+                          :wk-pct 60 :wk-reset "2099-12-29T12:24:38Z"))
+         (badge (potato--format-quota-badge)))
+    (test-assert (eq (get-text-property 0 'face badge) 'potato-header-quota-low)
+                 "AC-015-5: <20%% quota must use potato-header-quota-low"))
+  (let ((potato--quota nil))
+    (test-assert (equal (potato--format-quota-badge) "")
+                 "AC-015-5: nil quota must return empty string"))
+  ;; AC-015-3: dashboard header omits [active: ...] / potato-header-active-op while table rows keep live progress
+  (let* ((potato-factory-executable test-mock-factory)
+         (state-file (expand-file-name "mock-ac015.tsv" test-work-dir))
+         (process-environment (append (list (concat "MOCK_STATE_FILE=" state-file)
+                                            "MOCK_ASYNC_SLEEP=0.4")
+                                      process-environment)))
+    (with-temp-file state-file
+      (insert "001-demo\tqueued\tunrefined\tmock-agent\t0/3\tfactory/001-demo\t\t\t-\t-\t-\tDemo\t-\tfeat\t-\n"))
+    (delete-other-windows)
+    (potato-dashboard test-mock-repo)
+    (let ((dash-buf (current-buffer))
+          (root (potato--resolve-root test-mock-repo)))
+      (let ((proc (potato--run-async root "refine 001-demo" '("refine" "001-demo"))))
+        (with-current-buffer dash-buf
+          (let ((hdr (potato--render-header-text 200)))
+            (test-assert (not (string-match-p "\\[active:" hdr))
+                         "AC-015-3: header must NOT contain [active: ...], got: %s" hdr)
+            (let ((pos 0)
+                  (found-face nil))
+              (while (< pos (length hdr))
+                (when (eq (get-text-property pos 'face hdr) 'potato-header-active-op)
+                  (setq found-face t))
+                (setq pos (1+ pos)))
+              (test-assert (not found-face)
+                           "AC-015-3: header must NOT use potato-header-active-op face")))
+          (test-assert (string-match-p "refining" (buffer-string))
+                       "AC-015-3: table row must still show live refining progress"))
+        (while (process-live-p proc)
+          (accept-process-output proc 0.05))
+        (sleep-for 0.1))
+      (kill-buffer dash-buf)))
+  ;; AC-015-4 & AC-015-6: verified by tangle.sh + byte-compile + checkdoc + full check.sh gate
+  (princ "PASS AC-015-1..6 (readable quota escaping & no active-op header badge)\n"))
+
 (test-ac-1-english-ui)
 (test-ac-2-and-3-batching-and-runtime-efficiency)
 (test-ac-4-auto-focus-created-tickets)
@@ -1536,6 +1623,7 @@ cat > "$work/run-tests.el" <<'EOF'
 (test-ac-012-state-sections-and-tab-nav)
 (test-ac-013-no-batch-desktop-notifications)
 (test-ac-014-quota-and-countdown)
+(test-ac-015-quota-format-and-no-active-header)
 (princ "ALL DASHBOARD TESTS PASSED\n")
 EOF
 
