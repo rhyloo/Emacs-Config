@@ -3425,7 +3425,9 @@ make the buffer read-only."
         (potato--find-item id)))))
 
 (defun potato--panel-header ()
-  "Return the header line of a buffer shown in the panel."
+  "Return the header line of a buffer shown in the panel.
+Advertise single-key bindings in read-only buffers and `C-c p' prefix
+bindings in editable or interactive buffers, in English."
   (if (and potato--panel (potato--panel-window)
            (eq (current-buffer) (window-buffer (potato--panel-window))))
       (let* ((id (nth 1 potato--panel))
@@ -3454,8 +3456,16 @@ make the buffer read-only."
                                    (propertize s 'face '(:inverse-video t :weight bold))
                                  s)))
                            potato--tabs " ")
-                (propertize "   TAB/1-5 tabs  q volver  Q cerrar" 'face 'shadow)))
-    (propertize " potato panel   q volver  Q cerrar" 'face 'shadow)))
+                (propertize
+                 (if buffer-read-only
+                     "   TAB/1-5 tabs  q dashboard  Q close"
+                   "   C-c p 1-5/n/p tabs  C-c p d dashboard  C-c p q close")
+                 'face 'shadow)))
+    (propertize
+     (if buffer-read-only
+         " potato panel   q dashboard  Q close"
+       " potato panel   C-c p d dashboard  C-c p q close")
+     'face 'shadow)))
 
 (defun potato--panel-key (cmd &optional ticket-only)
   "Bind CMD only in read-only buffers (TICKET-ONLY: in ticket views).
