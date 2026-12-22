@@ -15,6 +15,8 @@ for _ in $(seq 1 300); do [ -f "$work/report.txt" ] && break; sleep 1; done
 [ -f "$work/report.txt" ] || { echo "FAIL: no report after 300 s"; exit 1; }
 cat "$work/report.txt"; echo
 grep -q "^ERROR" "$work/report.txt" && { echo "FAIL"; exit 1; }
+grep -q "^nav: winner=t undo=winner-undo redo=winner-redo wgrep-loaded=nil rg-key=counsel-rg eglot-loaded=nil eglot-hooks=t proj-keys=f:project-find-file,g:project-find-regexp,m:magit-status,t:my/shell-here,P:potato-dashboard$" "$work/report.txt" || { echo "FAIL: nav"; exit 1; }
+grep -q "^nav-lsp: loaded=nil$" "$work/report.txt" || { echo "FAIL: nav-lsp"; exit 1; }
 grep -q "mode=org-mode version=.*elpaca" "$work/report.txt" || { echo "FAIL: org"; exit 1; }
 grep -q "^md: mode=markdown-mode preview-bound=markdown-preview-mode" "$work/report.txt" || { echo "FAIL: markdown"; exit 1; }
 grep -q "mermaid-js=t onupdate=t" "$work/report.txt" || { echo "FAIL: mermaid preview"; exit 1; }
