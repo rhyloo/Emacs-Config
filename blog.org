@@ -4166,7 +4166,7 @@ none) when exit status is 0."
            :name (format "potato-%s" label)
            :buffer proc-buf
            :command cmd
-           :noquery t
+           :noquery nil
            :sentinel
            (lambda (proc _event)
              (when (memq (process-status proc) '(exit signal))
@@ -4717,6 +4717,8 @@ buffers) keep their normal keys; use the `C-c p' prefix there instead."
     (define-key map (kbd "3") (potato--panel-key #'potato-panel-diff t))
     (define-key map (kbd "4") (potato--panel-key #'potato-panel-try t))
     (define-key map (kbd "5") (potato--panel-key #'potato-panel-review t))
+    (define-key map (kbd "e") (potato--panel-key #'potato-set-ticket-effort))
+    (define-key map (kbd "C-c p e") #'potato-set-ticket-effort)
     (define-key map (kbd "C-c p q") #'potato-close-panel)
     (define-key map (kbd "C-c p d") #'potato-panel-to-dashboard)
     (define-key map (kbd "C-c p n") #'potato-panel-next-tab)
@@ -5368,6 +5370,25 @@ With required, merge asks first until you try the ticket after its last run."
              (string-trim (potato--call-sync root "try-mode" id)))
     (potato--refresh-if-live)))
 
+(defun potato-set-ticket-effort (&optional level)
+  "Set or clear the per-ticket effort override (#+EFFORT:) for the current ticket.
+Overrides per-phase default effort for this ticket's pipeline runs.
+Pass \"default\" or \"clear\" to revert to per-phase defaults."
+  (interactive)
+  (let* ((root (potato--resolve-root))
+         (id (or (and potato--panel (nth 1 potato--panel))
+                 (potato--current-ticket-id)))
+         (cur (string-trim (potato--call-sync root "ticket-effort" id)))
+         (choices (cons "default" potato--effort-levels))
+         (want (or level
+                   (completing-read
+                    (format "Effort for %s (current %s): " id cur)
+                    choices nil t nil nil cur))))
+    (potato--call-sync root "ticket-effort" id want)
+    (message "%s: effort override is now %s" id
+             (string-trim (potato--call-sync root "ticket-effort" id)))
+    (potato--refresh-if-live)))
+
 (defun potato--read-repo (&optional initial)
   "Ask for a git repository directory, starting at INITIAL."
   (let* ((dir (read-directory-name "Potato dashboard for repo: "
@@ -5817,6 +5838,7 @@ With prefix argument BROWSE, open the rules.d directory in dired instead."
     (define-key map (kbd "/") #'potato-cycle-filter)
     (define-key map (kbd "?") #'potato-menu)
     (define-key map (kbd "Q") #'potato-close-panel)
+    (define-key map (kbd "C-c p e") #'potato-set-ticket-effort)
     (define-key map (kbd "C-c p q") #'potato-close-panel)
     map)
   "Keymap for `potato-mode'.")
@@ -6368,30 +6390,105 @@ get_default_agent() {
   printf '%s\n' "${r%%$'\t'*}"
 }
 
-# Effort precedence: env POTATO_EFFORT > repo default_effort > user config effort= > auto.
-validate_effort() {
-  case "$1" in
+# Effort precedence:
+#   ticket #+EFFORT: override > env POTATO_EFFORT > repo effort_<phase> > user effort_<phase>
+#   > built-in phase default > repo default_effort > user config effort= > auto.
+is_valid_effort() {
+  case "${1:-}" in
     auto|none|low|medium|high|xhigh|max) return 0 ;;
-    ,*) die "Invalid effort '$1' (expected: auto, none, low, medium, high, xhigh, max)" ;;
+    ,*) return 1 ;;
   esac
 }
 
+validate_effort() {
+  is_valid_effort "$1" || die "Invalid effort '$1' (expected: auto, none, low, medium, high, xhigh, max)"
+}
+
+# Built-in per-phase default effort (saves tokens on refine, task/iteration loop, merge, etc.).
+default_phase_effort() {
+  case "${1:-}" in
+    refine|run|task|merge|draft|gate-draft|learn) printf 'low\n' ;;
+    ,*) printf '' ;;
+  esac
+}
+
+# Normalize phase name to a config key suffix (e.g. gate-draft -> gate_draft).
+phase_effort_key() {
+  printf 'effort_%s' "${1//-/_}"
+}
+
 resolve_effort() {
-  if [[ -n "${POTATO_EFFORT:-}" ]]; then printf '%s\tenv POTATO_EFFORT\n' "$POTATO_EFFORT"; return 0; fi
+  local phase="${1:-}" ticket_file="${2:-}"
+  if [[ -n "$ticket_file" && -f "$ticket_file" ]]; then
+    local tk_eff
+    tk_eff="$(get_org_header "$ticket_file" EFFORT)"
+    if [[ -n "$tk_eff" ]]; then
+      if is_valid_effort "$tk_eff"; then
+        printf '%s\tticket override\n' "$tk_eff"; return 0
+      else
+        printf 'factory: warning: ignoring invalid ticket effort "%s" in %s\n' "$tk_eff" "$ticket_file" >&2
+      fi
+    fi
+  fi
+  if [[ -n "${POTATO_EFFORT:-}" ]]; then
+    if is_valid_effort "$POTATO_EFFORT"; then
+      printf '%s\tenv POTATO_EFFORT\n' "$POTATO_EFFORT"; return 0
+    else
+      printf 'factory: warning: ignoring invalid POTATO_EFFORT "%s"\n' "$POTATO_EFFORT" >&2
+    fi
+  fi
+  if [[ -n "$phase" ]]; then
+    local pkey repo_peff="" user_peff="" builtin_peff=""
+    pkey="$(phase_effort_key "$phase")"
+    if [[ -n "${POTATO_DIR:-}" && -f "$POTATO_DIR/config" ]]; then
+      repo_peff="$(kv_get "$POTATO_DIR/config" "$pkey" "")"
+    fi
+    if [[ -n "$repo_peff" ]]; then
+      if is_valid_effort "$repo_peff"; then
+        printf '%s\trepo phase config (%s)\n' "$repo_peff" "$phase"; return 0
+      else
+        printf 'factory: warning: ignoring invalid repo %s="%s"\n' "$pkey" "$repo_peff" >&2
+      fi
+    fi
+    user_peff="$(kv_get "$POTATO_USER_DIR/config" "$pkey" "")"
+    if [[ -n "$user_peff" ]]; then
+      if is_valid_effort "$user_peff"; then
+        printf '%s\tuser phase config (%s)\n' "$user_peff" "$phase"; return 0
+      else
+        printf 'factory: warning: ignoring invalid user %s="%s"\n' "$pkey" "$user_peff" >&2
+      fi
+    fi
+    builtin_peff="$(default_phase_effort "$phase")"
+    if [[ -n "$builtin_peff" ]]; then
+      printf '%s\tphase default (%s)\n' "$builtin_peff" "$phase"; return 0
+    fi
+  fi
   local repo_eff=""
   if [[ -n "${POTATO_DIR:-}" && -f "$POTATO_DIR/config" ]]; then
     repo_eff="$(kv_get "$POTATO_DIR/config" default_effort "")"
   fi
-  if [[ -n "$repo_eff" ]]; then printf '%s\trepo config\n' "$repo_eff"; return 0; fi
+  if [[ -n "$repo_eff" ]]; then
+    if is_valid_effort "$repo_eff"; then
+      printf '%s\trepo config\n' "$repo_eff"; return 0
+    else
+      printf 'factory: warning: ignoring invalid repo default_effort="%s"\n' "$repo_eff" >&2
+    fi
+  fi
   local user_eff
   user_eff="$(kv_get "$POTATO_USER_DIR/config" effort "")"
-  if [[ -n "$user_eff" ]]; then printf '%s\tuser config (%s)\n' "$user_eff" "$POTATO_USER_DIR/config"; return 0; fi
+  if [[ -n "$user_eff" ]]; then
+    if is_valid_effort "$user_eff"; then
+      printf '%s\tuser config (%s)\n' "$user_eff" "$POTATO_USER_DIR/config"; return 0
+    else
+      printf 'factory: warning: ignoring invalid user effort="%s"\n' "$user_eff" >&2
+    fi
+  fi
   printf 'auto\tdefault\n'
 }
 
 get_default_effort() {
   local r
-  r="$(resolve_effort)"
+  r="$(resolve_effort "${1:-}" "${2:-}")"
   printf '%s\n' "${r%%$'\t'*}"
 }
 
@@ -6845,7 +6942,7 @@ cmd_gate_draft() {
     export ATTEMPT="1"
     export SESSION_ID="$session_id"
     export MODE="gate-draft"
-    export POTATO_EFFORT="$(get_default_effort)"
+    export POTATO_EFFORT="$(get_default_effort gate-draft)"
     export FACTORY_HOME="$FACTORY_HOME"
     export POTATO_DIR="$POTATO_DIR"
     bash -c "$agent_cmd" < "$prompt_file"
@@ -7388,7 +7485,7 @@ run_mission() {
     export ATTEMPT="1"
     export SESSION_ID="$session_id"
     export MODE="mission"
-    export POTATO_EFFORT="$(get_default_effort)"
+    export POTATO_EFFORT="$(get_default_effort mission "$ticket_file")"
     export FACTORY_HOME="$FACTORY_HOME"
     export POTATO_DIR="$POTATO_DIR"
     bash -c "$run_cmd" < "$prompt_file"
@@ -7529,15 +7626,14 @@ cmd_refine() {
         ;;
     esac
   done
-  [[ -n "$agent" ]] || agent="$(get_default_agent)"
-  [[ -n "$effort" ]] || effort="$(get_default_effort)"
-  validate_effort "$effort"
-  local agent_cmd
-  agent_cmd="$(get_agent_cmd "$agent")" || die "Unknown adapter in agents.conf: $agent"
-
   local ticket_file id prompt_file session_id
   ticket_file="$(resolve_ticket_file "$ticket_ref")"
   id="$(ticket_id_from_file "$ticket_file")"
+  [[ -n "$agent" ]] || agent="$(get_default_agent)"
+  [[ -n "$effort" ]] || effort="$(get_default_effort refine "$ticket_file")"
+  validate_effort "$effort"
+  local agent_cmd
+  agent_cmd="$(get_agent_cmd "$agent")" || die "Unknown adapter in agents.conf: $agent"
   prompt_file="$PROMPT_DIR/${id}-refine-${agent}.txt"
   session_id="$(gen_uuid)"
 
@@ -7773,13 +7869,28 @@ cmd_set_agent() {
   fi
 }
 
-# factory effort [--plain]
+# factory effort [--plain] [--phase <phase>] [--ticket <ticket>]
 cmd_effort() {
-  local plain=0
-  [[ "${1:-}" == "--plain" ]] && plain=1
+  local plain=0 phase="" ticket_ref="" ticket_file=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --plain) plain=1; shift ;;
+      --phase|-p)
+        [[ $# -ge 2 ]] || die "Missing phase name after $1"
+        phase="$2"; shift 2 ;;
+      --ticket|-t)
+        [[ $# -ge 2 ]] || die "Missing ticket after $1"
+        ticket_ref="$2"; shift 2 ;;
+      ,*) die "Unknown option for effort: $1" ;;
+    esac
+  done
   load_repo_if_any
+  if [[ -n "$ticket_ref" ]]; then
+    require_repo
+    ticket_file="$(resolve_ticket_file "$ticket_ref")"
+  fi
   local r eff src
-  r="$(resolve_effort)"
+  r="$(resolve_effort "$phase" "$ticket_file")"
   eff="${r%%$'\t'*}"; src="${r#*$'\t'}"
   if [[ "$plain" -eq 1 ]]; then
     printf '%s\n' "$eff"
@@ -7788,21 +7899,65 @@ cmd_effort() {
   fi
 }
 
-# factory set-effort <level> [--repo]   (default: user config ~/.config/potato/config)
+# factory set-effort <level> [--phase <phase>] [--repo]   (default: user config ~/.config/potato/config)
 cmd_set_effort() {
-  [[ $# -ge 1 ]] || die "Usage: factory set-effort <auto|none|low|medium|high|xhigh|max> [--repo]"
-  local level="$1" scope="user"
-  [[ "${2:-}" == "--repo" ]] && scope="repo"
+  [[ $# -ge 1 ]] || die "Usage: factory set-effort <auto|none|low|medium|high|xhigh|max> [--phase <phase>] [--repo]"
+  local level="$1" scope="user" phase=""
+  shift
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --repo) scope="repo"; shift ;;
+      --phase|-p)
+        [[ $# -ge 2 ]] || die "Missing phase name after $1"
+        phase="$2"; shift 2 ;;
+      ,*) die "Unknown option for set-effort: $1" ;;
+    esac
+  done
   load_repo_if_any
   validate_effort "$level"
+  local key="effort" repo_key="default_effort"
+  if [[ -n "$phase" ]]; then
+    key="$(phase_effort_key "$phase")"
+    repo_key="$key"
+  fi
   if [[ "$scope" == repo ]]; then
     [[ -n "${POTATO_DIR:-}" ]] || die "Not inside a git repository."
-    kv_set "$POTATO_DIR/config" default_effort "$level"
-    info "default_effort=$level saved in $POTATO_DIR/config"
+    kv_set "$POTATO_DIR/config" "$repo_key" "$level"
+    info "$repo_key=$level saved in $POTATO_DIR/config"
   else
-    kv_set "$POTATO_USER_DIR/config" effort "$level"
-    info "effort=$level saved in $POTATO_USER_DIR/config"
+    kv_set "$POTATO_USER_DIR/config" "$key" "$level"
+    info "$key=$level saved in $POTATO_USER_DIR/config"
   fi
+}
+
+# factory ticket-effort <ticket> [level|clear|default]   (no level = print it)
+cmd_ticket_effort() {
+  require_repo
+  [[ $# -ge 1 ]] || die "Usage: factory ticket-effort <ticket> [auto|none|low|medium|high|xhigh|max|clear]"
+  local tf id cur want
+  tf="$(resolve_ticket_file "$1")"
+  id="$(ticket_id_from_file "$tf")"
+  cur="$(get_org_header "$tf" EFFORT)"
+  want="${2:-}"
+  case "$want" in
+    "")
+      if [[ -n "$cur" ]] && is_valid_effort "$cur"; then
+        printf '%s\n' "$cur"
+      else
+        printf 'default\n'
+      fi
+      return 0
+      ;;
+    clear|default|none-override)
+      set_org_header "$tf" EFFORT ""
+      info "$id: EFFORT cleared (using phase default)"
+      ;;
+    ,*)
+      validate_effort "$want"
+      set_org_header "$tf" EFFORT "$want"
+      info "$id: EFFORT=$want"
+      ;;
+  esac
 }
 
 cmd_delete() {
@@ -8182,7 +8337,7 @@ cmd_learn() {
     export ATTEMPT="1"
     export SESSION_ID="$(gen_uuid)"
     export MODE="learn"
-    export POTATO_EFFORT="$(get_default_effort)"
+    export POTATO_EFFORT="$(get_default_effort learn "${tf:-}")"
     export FACTORY_HOME="$FACTORY_HOME"
     export POTATO_DIR="$POTATO_DIR"
     bash -c "$run_cmd" < "$prompt_file"
@@ -8607,7 +8762,7 @@ cmd_run() {
       export ATTEMPT="$attempt"
       export SESSION_ID="$session_id"
       export MODE="run"
-      export POTATO_EFFORT="$(get_default_effort)"
+      export POTATO_EFFORT="$(get_default_effort run "$ticket_file")"
       export FACTORY_HOME="$FACTORY_HOME"
       export POTATO_DIR="$POTATO_DIR"
       bash -c "$agent_cmd" < "$prompt_file" 2>&1
@@ -9096,7 +9251,7 @@ cmd_review() {
     export ATTEMPT="1"
     export SESSION_ID="$session_id"
     export MODE="review"
-    export POTATO_EFFORT="$(get_default_effort)"
+    export POTATO_EFFORT="$(get_default_effort review "$ticket_file")"
     export FACTORY_HOME="$FACTORY_HOME"
     export POTATO_DIR="$POTATO_DIR"
     bash -c "$reviewer_cmd" < "$prompt_file"
@@ -9631,7 +9786,7 @@ PYEOF
     export ATTEMPT="1"
     export SESSION_ID="$session_id"
     export MODE="$mode"
-    export POTATO_EFFORT="$(get_default_effort)"
+    export POTATO_EFFORT="$(get_default_effort "$mode")"
     export FACTORY_HOME="$FACTORY_HOME"
     export POTATO_DIR="$POTATO_DIR"
     bash -c "$agent_cmd" < "$prompt_file" 2>&1
@@ -9840,6 +9995,7 @@ main() {
     set-agent)    cmd_set_agent "$@" ;;
     effort)       cmd_effort "$@" ;;
     set-effort)   cmd_set_effort "$@" ;;
+    ticket-effort) cmd_ticket_effort "$@" ;;
     run)          cmd_run "$@" ;;
     run-all)      cmd_run_all "$@" ;;
     status)       cmd_status "$@" ;;
@@ -11622,6 +11778,7 @@ id state approved agent attempts/max branch session progress feature
 func_cov struct_cov title try
 """
 import hashlib
+import os
 import re
 import sys
 from pathlib import Path
@@ -11701,6 +11858,21 @@ def clean(s):
     return re.sub(r"[\t\r\n]", " ", s)
 
 
+def pid_alive(states, tid):
+    pf = states / (tid + ".lock") / "pid"
+    try:
+        pid = int(pf.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
 def main():
     tickets, states, default_max = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
     files = sorted(tickets.glob("*.org")) + sorted(tickets.glob("*.md"))
@@ -11719,17 +11891,24 @@ def main():
                 title = next((l.lstrip("#").strip() for l in lines if l.startswith("#")), "")
             title = title or tid
         state = st.get("STATE") or "queued"
+        interrupted = False
+        if state == "running" and not pid_alive(states, tid):
+            state = "queued"
+            interrupted = True
         agent = st.get("AGENT") or "-"
         attempts = st.get("ATTEMPTS", "0") or "0"
         max_r = st.get("MAX_RETRIES", default_max) or default_max
         branch = st.get("BRANCH", "factory/" + tid)
         session = st.get("SESSION_ID", "")
         last_ev = ""
-        lef = states / (tid + ".last_event")
-        if lef.is_file():
-            text = lef.read_text(encoding="utf-8", errors="replace")
-            first = text.split("\n", 1)[0] + ("\n" if "\n" in text else "")
-            last_ev = clean(first)[:44]  # same as: head -n1 | tr '\t\r\n' '   ' | cut -c1-44
+        if interrupted:
+            last_ev = "interrupted (re-run)"
+        else:
+            lef = states / (tid + ".last_event")
+            if lef.is_file():
+                text = lef.read_text(encoding="utf-8", errors="replace")
+                first = text.split("\n", 1)[0] + ("\n" if "\n" in text else "")
+                last_ev = clean(first)[:44]  # same as: head -n1 | tr '\t\r\n' '   ' | cut -c1-44
         progress = "%s/%s %s" % (attempts, max_r, last_ev) if last_ev else "%s/%s" % (attempts, max_r)
         feature = header(lines, "FEATURE") or "-"
         fcov = cov.get("FUNC_COV") or "-"
@@ -11777,8 +11956,8 @@ command and log renderer.
 
 # Default adapter: Antigravity CLI (agy)
 # Uses --mode plan in read-only phases (refine/review/draft/mission/learn) and --mode auto for implementation/spec runs.
-# Uses --effort low in fast planning phases (refine/draft/learn) unless overridden via POTATO_EFFORT (leaving run and mission at default/high effort).
-agy | agy -p "$(cat "$PROMPT_FILE")" $(case "${MODE:-}" in refine|review|draft|mission|learn) echo "--mode plan";; *) echo "--mode auto --disable-slash-commands";; esac) $(e="${POTATO_EFFORT:-}"; if [ -n "$e" ] && [ "$e" != auto ]; then echo "--effort $e"; elif [[ " refine draft learn " == *" ${MODE:-} "* ]]; then echo "--effort low"; fi) --output-format stream-json
+# Uses --effort low in fast/routine phases (refine/run/merge/draft/learn) unless overridden via POTATO_EFFORT.
+agy | agy -p "$(cat "$PROMPT_FILE")" $(case "${MODE:-}" in refine|review|draft|mission|learn) echo "--mode plan";; *) echo "--mode auto --disable-slash-commands";; esac) $(e="${POTATO_EFFORT:-}"; if [ -n "$e" ] && [ "$e" != auto ]; then echo "--effort $e"; elif [[ " refine run merge draft learn " == *" ${MODE:-} "* ]]; then echo "--effort low"; fi) --output-format stream-json
 
 # Alternative: Grok Build CLI (docs.grok.com/build/overview)
 grok | grok -p "$(cat "$PROMPT_FILE")" --always-approve --output-format stream-json --session-id "$SESSION_ID"
@@ -11814,7 +11993,7 @@ fake | bash "$FACTORY_HOME/bin/fake-agent.sh" "$PROMPT_FILE"
 # Override or extend in ~/.config/potato/profiles.conf (first match wins).
 # Unknown agents fall back to the "generic" row.
 
-agy          | gemini       | .gemini/skills            | agy --resume %s     | stream-json | agy -p "$(cat "$PROMPT_FILE")" --mode plan $(e="${POTATO_EFFORT:-}"; if [ -n "$e" ] && [ "$e" != auto ]; then echo "--effort $e"; elif [[ " refine draft learn " == *" ${MODE:-refine} "* ]]; then echo "--effort low"; fi) --output-format text
+agy          | gemini       | .gemini/skills            | agy --resume %s     | stream-json | agy -p "$(cat "$PROMPT_FILE")" --mode plan $(e="${POTATO_EFFORT:-}"; if [ -n "$e" ] && [ "$e" != auto ]; then echo "--effort $e"; elif [[ " refine run merge draft learn " == *" ${MODE:-refine} "* ]]; then echo "--effort low"; fi) --output-format text
 grok         | grok         | .grok/skills              | grok --resume %s    | stream-json | grok -p "$(cat "$PROMPT_FILE")" --always-approve --output-format plain
 claude       | claude       | .claude/skills            | claude --resume %s  | plain       | claude -p "$(cat "$PROMPT_FILE")" --output-format text
 gemini       | gemini       | .gemini/commands          | gemini --resume %s  | plain       | gemini -p "$(cat "$PROMPT_FILE")" --output-format text
