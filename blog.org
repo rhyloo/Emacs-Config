@@ -5965,7 +5965,7 @@ in_crit = False
 used = set(re.findall(r"AC-[A-Za-z0-9-]+", "\n".join(lines)))
 counter = 1
 for ln in lines:
-    if re.match(r"^\*\s+Acceptance criteria\b", ln, re.IGNORECASE):
+    if re.match(r"^\*\s+(LLM criteria|Acceptance criteria)\b", ln, re.IGNORECASE):
         in_crit = True
         out.append(ln)
         continue
@@ -6002,7 +6002,7 @@ text = tf.read_text(encoding="utf-8", errors="replace")
 crit_lines = []
 in_crit = False
 for ln in text.splitlines():
-    if re.match(r"^\*\s+Acceptance criteria\b", ln, re.IGNORECASE):
+    if re.match(r"^\*\s+(LLM criteria|Acceptance criteria)\b", ln, re.IGNORECASE):
         in_crit = True
         continue
     if in_crit and re.match(r"^\*\s+", ln):
@@ -6343,8 +6343,25 @@ extract_task_section() {
 
 extract_criteria_section() {
   local file="$1"
+  if grep -qE '^\* LLM criteria' "$file"; then
+    awk '
+      /^\* LLM criteria/ { in_sec=1; next }
+      /^\* / { if (in_sec) exit }
+      in_sec { print }
+    ' "$file" | sed -e :a -e '/^[[:space:]]*$/{$d;N;ba' -e '}'
+  else
+    awk '
+      /^\* Acceptance criteria/ { in_sec=1; next }
+      /^\* / { if (in_sec) exit }
+      in_sec { print }
+    ' "$file" | sed -e :a -e '/^[[:space:]]*$/{$d;N;ba' -e '}'
+  fi
+}
+
+extract_next_steps_section() {
+  local file="$1"
   awk '
-    /^\* Acceptance criteria/ { in_sec=1; next }
+    /^\* Next steps/ { in_sec=1; next }
     /^\* / { if (in_sec) exit }
     in_sec { print }
   ' "$file" | sed -e :a -e '/^[[:space:]]*$/{$d;N;ba' -e '}'
@@ -6425,6 +6442,41 @@ replace_proposed_criteria() {
       if (!inserted) {
         print ""
         print_section()
+      }
+    }
+  ' "$file" > "$tmp"
+  mv "$tmp" "$file"
+}
+
+replace_refine_sections() {
+  local file="$1" sections_file="$2"
+  local tmp
+  tmp="$(mktemp "${file}.tmp.XXXXXX")"
+  awk -v secs="$sections_file" '
+    function print_sections() {
+      while ((getline line < secs) > 0) print line
+      close(secs)
+      print ""
+      inserted = 1
+    }
+    /^\* (Task understood|Next steps|LLM criteria|Acceptance criteria)/ {
+      in_old = 1
+      if (!inserted) print_sections()
+      next
+    }
+    /^\* / {
+      in_old = 0
+      if (!inserted && $0 ~ /^\* Notes/) {
+        print_sections()
+      }
+      print
+      next
+    }
+    !in_old { print }
+    END {
+      if (!inserted) {
+        print ""
+        print_sections()
       }
     }
   ' "$file" > "$tmp"
@@ -6966,12 +7018,10 @@ cmd_new() {
 ,* Task
 Describe the bug/failure, reproduction steps, and expected behavior.
 
-,* My criteria
+,* User Criteria
 - Write an automated reproduction test that fails before the fix (fail-to-pass)
 - Apply the minimal scoped fix without unrelated refactors
 - Keep the full regression suite and verification gate green
-
-,* Notes
 EOF
   else
     cat > "$file" <<EOF
@@ -6986,12 +7036,10 @@ EOF
 ,* Task
 Describe what this change should accomplish and why.
 
-,* My criteria
+,* User Criteria
 # Optional: list your own criteria here (one bullet per line, e.g. "- handle empty input").
-# Running 'factory refine $id' (or 'c' in Emacs) will rewrite them to be tangible
-# and testable, and add any criteria you missed.
-
-,* Notes
+# Running 'factory refine $id' (or 'c' in Emacs) will populate * Task understood,
+# * Next steps, and * LLM criteria.
 EOF
   fi
 
@@ -7305,13 +7353,19 @@ cmd_refine() {
 
   {
     printf 'You are in READ-ONLY planning mode. Do NOT create, edit, or delete any files.\n'
-    printf 'Analyze the ticket Task, optional My criteria, and the repository structure below.\n'
-    printf 'Write at most 5-7 short, concrete, testable acceptance criteria IN ENGLISH as Org-mode checklist items (- [ ] ...), keeping each criterion concise (1-2 lines max, no essays or verbose explanations):\n'
-    printf -- '- Preserve any existing [AC-...] criterion IDs from * My criteria, and give every [added] criterion a stable ID [AC-<ticket>-<n>].\n'
-    printf -- '- For EVERY item in * My criteria: rewrite it so it is concrete and testable, keeping the original text right next to it as: - [ ] [AC-...] <rewritten>  (from: "<original>")\n'
-    printf -- '- Add only the most important missing criteria (edge cases, tests, error handling, gate pass) within the 5-7 total item limit, tagged at the end with [added]: - [ ] [AC-...] <criterion> [added]\n'
-    printf -- '- If the repo uses property-based testing (hypothesis, fast-check, proptest) or has algorithmic/parser/math logic, include 1-2 concise invariant properties within the 5-7 item budget.\n'
-    printf -- '- Output ONLY the checklist lines (- [ ] ...), with no preamble, headings, or code fences.\n\n'
+    printf 'Analyze the ticket Task, optional User Criteria (or My criteria), and the repository structure below.\n'
+    printf 'Output EXACTLY these three Org-mode sections IN ENGLISH, with no preamble or code fences:\n\n'
+    printf '* Task understood\n'
+    printf -- '- 2-4 concise bullets summarizing scope, files to touch, and explicit out-of-scope.\n\n'
+    printf '* Next steps\n'
+    printf '1. 3-5 concrete numbered implementation and verification steps (editable by the user before approving).\n'
+    printf '2. If the task needs more than 12 criteria, include a warning here recommending to split the ticket.\n\n'
+    printf '* LLM criteria\n'
+    printf 'Write 3-12 short, concrete, testable acceptance criteria as Org-mode checklist items (- [ ] ...), keeping each criterion concise (1-2 lines max, no essays):\n'
+    printf -- '- Preserve any existing [AC-...] criterion IDs from * User Criteria / * My criteria, and give every [added] criterion a stable ID [AC-<ticket>-<n>].\n'
+    printf -- '- For EVERY item in * User Criteria / * My criteria: rewrite it so it is concrete and testable, keeping the original text right next to it as: - [ ] [AC-...] <rewritten>  (from: "<original>")\n'
+    printf -- '- Add only the most important missing criteria (edge cases, tests, error handling, gate pass) within the 3-12 total item limit, tagged at the end with [added]: - [ ] [AC-...] <criterion> [added]\n'
+    printf -- '- If the repo uses property-based testing (hypothesis, fast-check, proptest) or has algorithmic/parser/math logic, include 1-2 concise invariant properties within the 3-12 item budget.\n\n'
     local feat story
     feat="$(extract_org_prop "$ticket_file" FEATURE)"
     story="$(extract_org_prop "$ticket_file" SPEC_STORY)"
@@ -7374,11 +7428,11 @@ cmd_refine() {
     printf 'WARNING: refine agent modified files in %s\n' "$REPO_ROOT" >&2
   fi
 
-  # Only the final answer's "- [ ]" items ever reach the ticket; the raw
-  # transcript (thinking, tool calls, file contents) stays in the private log.
+  # Only the final answer's structured sections or "- [ ]" items ever reach the ticket;
+  # the raw transcript (thinking, tool calls, file contents) stays in the private log.
   local items_file
   items_file="$(mktemp "$PROMPT_DIR/.refine-items.XXXXXX")"
-  if ! agent_final_text "$raw_log" "$renderer" --checklist > "$items_file"; then
+  if ! agent_final_text "$raw_log" "$renderer" --refine > "$items_file"; then
     rm -f "$items_file"
     printf '[refine] failed (exit %d)\n' "$rc" > "$last_event_file"
     die "Refine of $id produced no '- [ ]' checklist items (agent exit $rc). The ticket was left untouched; raw agent output: $raw_log"
@@ -7386,14 +7440,22 @@ cmd_refine() {
 
   local n_items
   n_items="$(grep -c '^- \[ \]' "$items_file" || true)"
-  replace_proposed_criteria "$ticket_file" "$items_file"
+  if grep -qE '^\* LLM criteria' "$items_file"; then
+    replace_refine_sections "$ticket_file" "$items_file"
+  else
+    replace_proposed_criteria "$ticket_file" "$items_file"
+  fi
   rm -f "$items_file"
   ensure_criteria_ids "$ticket_file"
 
   set_org_header "$ticket_file" CRITERIA_APPROVED "no"
   set_org_header "$ticket_file" CRITERIA_HASH ""
   printf '[refine] done (%s criteria)\n' "${n_items:-0}" > "$last_event_file"
-  info "Refined $id -> updated * Acceptance criteria (proposed) in $ticket_file"
+  if grep -qE '^\* LLM criteria' "$ticket_file"; then
+    info "Refined $id -> updated * Task understood, * Next steps, and * LLM criteria in $ticket_file"
+  else
+    info "Refined $id -> updated * Acceptance criteria (proposed) in $ticket_file"
+  fi
   info "Review/edit criteria, then approve with: factory approve $id (or press 'a' in Emacs)."
 }
 
@@ -8146,9 +8208,10 @@ ensure_worktree() {
 
 build_run_prompt() {
   local ticket_file="$1" attempt="$2" last_gate_file="$3" out_file="$4" conflict_files="${5:-}"
-  local title task_body criteria_body
+  local title task_body next_steps_body criteria_body
   title="$(extract_ticket_title "$ticket_file")"
   task_body="$(extract_task_section "$ticket_file")"
+  next_steps_body="$(extract_next_steps_section "$ticket_file")"
   criteria_body="$(extract_criteria_section "$ticket_file")"
 
   {
@@ -8189,6 +8252,9 @@ build_run_prompt() {
     inject_repo_skills_prompt
     printf '=== TICKET: %s ===\n\n' "$title"
     printf '* Task\n%s\n\n' "$task_body"
+    if [[ -n "$next_steps_body" ]]; then
+      printf '* Next steps\n%s\n\n' "$next_steps_body"
+    fi
     printf '* Approved acceptance criteria\n%s\n' "$criteria_body"
     printf '\n=== FUNCTIONAL TRACEABILITY & VERIFICATION ===\n'
     printf 'Every criterion ID (AC-...) above MUST be referenced in at least one automated test (in a test function name or comment inside your test files). Missing IDs fail the verification gate.\n'
@@ -10079,19 +10145,114 @@ def final_text(raw):
     return "" if parsed else raw
 
 
+def split_checklist_line(line):
+    """Split a line on '- [ ]' tokens that appear outside backticks and quotes."""
+    parts = []
+    start = 0
+    in_bt = False
+    in_dq = False
+    in_sq = False
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if ch == "`" and not in_dq and not in_sq:
+            in_bt = not in_bt
+            i += 1
+            continue
+        if ch == '"' and not in_bt and not in_sq:
+            in_dq = not in_dq
+            i += 1
+            continue
+        if ch == "'" and not in_bt and not in_dq:
+            prev_ch = line[i - 1] if i > 0 else ""
+            next_ch = line[i + 1] if i + 1 < n else ""
+            if not in_sq:
+                if not prev_ch.isalnum():
+                    in_sq = True
+            else:
+                if not next_ch.isalnum():
+                    in_sq = False
+            i += 1
+            continue
+        if not in_bt and not in_dq and not in_sq and line.startswith("- [ ]", i):
+            if i > start:
+                parts.append(line[start:i])
+                start = i
+            i += 5
+            continue
+        i += 1
+    parts.append(line[start:])
+    return parts
+
+
 def checklist(text):
     items = []
     for line in FENCE.sub("", text).splitlines():
-        for part in re.split(r"(?=- \[ \])", line):
+        for part in split_checklist_line(line):
             part = part.strip()
             if part.startswith("- [ ]") and part[5:].strip():
                 items.append(part)
     return items
 
 
+REFINE_HEADING = re.compile(r"^\*\s+(Task understood|Next steps|LLM criteria)\b", re.I)
+CANON_HEADING = {
+    "task understood": "* Task understood",
+    "next steps": "* Next steps",
+    "llm criteria": "* LLM criteria",
+}
+
+
+def parse_refine(text):
+    """Parse 3-section refine output, or fall back to legacy checklist-only output."""
+    cleaned = FENCE.sub("", text)
+    sections = {}
+    cur = None
+    for line in cleaned.splitlines():
+        m = REFINE_HEADING.match(line.strip())
+        if m:
+            cur = m.group(1).lower()
+            sections.setdefault(cur, [])
+            continue
+        if cur is not None:
+            if line.startswith("* "):
+                cur = None
+                continue
+            sections[cur].append(line)
+
+    if "llm criteria" in sections:
+        items = checklist("\n".join(sections["llm criteria"]))
+        if not items:
+            return None
+        out = []
+        for key in ("task understood", "next steps"):
+            body = [ln.rstrip() for ln in sections.get(key, []) if ln.strip()]
+            if body:
+                out.append(CANON_HEADING[key])
+                out.extend(body)
+                out.append("")
+        out.append("* LLM criteria")
+        out.extend(items)
+        return "\n".join(out)
+
+    items = checklist(cleaned)
+    if not items:
+        return None
+    return "\n".join(items)
+
+
 def main():
-    want_list = "--checklist" in sys.argv[1:]
+    args = sys.argv[1:]
+    want_list = "--checklist" in args
+    want_refine = "--refine" in args
     text = final_text(sys.stdin.read())
+    if want_refine:
+        parsed = parse_refine(text)
+        if not parsed:
+            return 3
+        print(parsed)
+        return 0
     if want_list:
         items = checklist(text)
         if not items:
@@ -11236,11 +11397,8 @@ def main() -> int:
                 f"Spec feature: specs/{feature} ({phase['name']})",
                 f"Task {item['task_id']}: {item['desc']}",
                 "",
-                "* My criteria",
+                "* User Criteria",
                 ,*criteria_lines,
-                "",
-                "* Notes",
-                f"Generated from specs/{feature}/tasks.md.",
                 "",
             ]
             out_file = tickets_dir / f"{tid}.org"
@@ -11307,18 +11465,21 @@ def header(lines, key):
 
 
 def criteria_section(lines):
-    out, on = [], False
-    for line in lines:
-        if line.startswith("* Acceptance criteria"):
-            on = True
-            continue
-        if line.startswith("* ") and on:
-            break
-        if on:
-            out.append(line)
-    while out and not out[-1].strip():
-        out.pop()
-    return out
+    for prefix in ("* LLM criteria", "* Acceptance criteria"):
+        out, on = [], False
+        for line in lines:
+            if line.startswith(prefix):
+                on = True
+                continue
+            if line.startswith("* ") and on:
+                break
+            if on:
+                out.append(line)
+        while out and not out[-1].strip():
+            out.pop()
+        if out:
+            return out
+    return []
 
 
 def approved(lines, _state=None):
