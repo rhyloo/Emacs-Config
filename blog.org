@@ -10038,7 +10038,7 @@ FENCE = re.compile(r"^[ \t]*```.*(\n|$)", re.M)
 
 
 def final_text(raw):
-    result, texts, parsed = None, [], 0
+    result, texts, deltas, parsed = None, [], [], 0
     for line in raw.splitlines():
         s = line.strip()
         if not s.startswith("{"):
@@ -10051,8 +10051,15 @@ def final_text(raw):
             continue
         parsed += 1
         t = ev.get("type")
+        e = ev.get("event")
         if t == "result" and isinstance(ev.get("result"), str):
             result = ev["result"]
+        elif e == "result" and isinstance(ev.get("result"), dict) and isinstance(ev["result"].get("response"), str):
+            result = ev["result"]["response"]
+        elif e == "step_update" and isinstance(ev.get("step_update"), dict):
+            su = ev["step_update"]
+            if su.get("step_type") == "agent_response" and isinstance(su.get("text_delta"), str):
+                deltas.append(su["text_delta"])
         elif t == "assistant":
             msg = ev.get("message") if isinstance(ev.get("message"), dict) else ev
             c = msg.get("content")
@@ -10067,6 +10074,8 @@ def final_text(raw):
         return result
     if texts:
         return "\n".join(texts)
+    if deltas:
+        return "".join(deltas)
     return "" if parsed else raw
 
 
@@ -10801,14 +10810,14 @@ def short_str(s; n):
 def render_tool(name; inp):
   (name | ascii_downcase) as $n
   | (inp // {}) as $in
-  | if ($n | test("^(edit|write|create|replace|patch|str_replace|edit_file|write_file|create_file|apply_patch)")) then
-      "[edit] " + first_str([$in.file_path, $in.path, $in.file, $in.filename, $in.target_file, (short_str(($in | tojson); 80))])
+  | if ($n | test("^(edit|write|create|replace|patch|str_replace|edit_file|write_file|create_file|apply_patch|multi_replace|sed_file)")) then
+      "[edit] " + first_str([$in.file_path, $in.path, $in.Path, $in.file, $in.filename, $in.target_file, $in.TargetFile, (short_str(($in | tojson); 80))])
     elif ($n | test("^(read|view|open|glob|grep|search|list|find|read_file|view_file|list_dir)")) then
-      "[read] " + first_str([$in.file_path, $in.path, $in.pattern, $in.query, $in.directory, (short_str(($in | tojson); 80))])
+      "[read] " + first_str([$in.file_path, $in.path, $in.Path, $in.AbsolutePath, $in.pattern, $in.query, $in.Query, $in.directory, $in.DirectoryPath, (short_str(($in | tojson); 80))])
     elif ($n | test("^(bash|shell|exec|run|terminal|run_command|execute)")) then
-      "[run] " + short_str(first_str([$in.command, $in.cmd, $in.script, ($in | tojson)]); 120)
+      "[run] " + short_str(first_str([$in.command, $in.CommandLine, $in.cmd, $in.script, ($in | tojson)]); 120)
     else
-      "[tool:" + name + "] " + short_str(first_str([$in.file_path, $in.path, $in.command, $in.query, ($in | tojson)]); 100)
+      "[tool:" + name + "] " + short_str(first_str([$in.file_path, $in.path, $in.Path, $in.command, $in.CommandLine, $in.query, $in.Query, ($in | tojson)]); 100)
     end;
 
 def render_block:
@@ -10834,7 +10843,16 @@ def grok_tool:
   | {name: $name, args: $args, result: ($v.result // null)};
 
 def render_obj:
-  if (.type == "tool_call" and (.tool_call | type == "object")) then
+  if (.event == "init" and (.conversation_id | type == "string")) then
+    "[session] " + .conversation_id
+  elif (.event == "step_update" and (.step_update | type == "object")) then
+    .step_update as $su
+    | if ($su.step_type == "tool" and $su.state == "ACTIVE") then
+        render_tool(first_str([$su.tool_name, $su.tool_info.name, "tool"]); ($su.tool_info.parameters // {}))
+      else empty end
+  elif (.event == "result" and (.result | type == "object") and (.result.response | type == "string") and (.result.response | length > 0)) then
+    "[result] " + short_str(.result.response; 160)
+  elif (.type == "tool_call" and (.tool_call | type == "object")) then
     (grok_tool) as $t
     | if .subtype == "started" then render_tool($t.name; $t.args)
       elif ($t.result | type == "object") and ($t.result | has("success") | not) then
