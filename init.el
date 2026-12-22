@@ -46,7 +46,7 @@
 (defvar use-package-compute-statistics nil)
 ;; -----------------------------------------------------------------------------
 ;; Needed to avoid elpaca warning
-(setq elpaca-core-date '(20251225)) ;; Build date of Emacs in my system
+(setq elpaca-core-date '(20260315)) ;; Build date of Emacs in my system
 ;; -----------------------------------------------------------------------------
 ;; Define elpaca bootstrap (Copied from: https://github.com/progfolio/elpaca)
 (defvar elpaca-installer-version 0.12)

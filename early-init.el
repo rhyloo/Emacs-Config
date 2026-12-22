@@ -39,6 +39,12 @@
 (when my/lite-p
   (setq native-comp-jit-compilation nil))
 
+;; Disable GUI chrome before the first frame is drawn (avoids flicker and
+;; also applies to frames created later via emacsclient -c).
+(push '(menu-bar-lines . 0) default-frame-alist)
+(push '(tool-bar-lines . 0) default-frame-alist)
+(push '(vertical-scroll-bars) default-frame-alist)
+
 ;; Startup speed: no garbage collection and no file handlers while loading the
 ;; configuration. Both are restored once, here, when startup finishes.
 (defvar my/default-file-name-handler-alist file-name-handler-alist)
@@ -47,7 +53,12 @@
       file-name-handler-alist nil)
 (add-hook 'emacs-startup-hook
           (lambda ()
-            (setq gc-cons-threshold (* 32 1024 1024) ; 32 MB
-                  gc-cons-percentage 0.1
-                  file-name-handler-alist my/default-file-name-handler-alist)))
+            ;; Merge so handlers added by packages during init are preserved.
+            (setq file-name-handler-alist
+                  (delete-dups (append file-name-handler-alist
+                                       my/default-file-name-handler-alist)))
+            ;; Fallback if gcmh-mode is not active.
+            (unless (bound-and-true-p gcmh-mode)
+              (setq gc-cons-threshold (* 32 1024 1024) ; 32 MB
+                    gc-cons-percentage 0.1))))
 ;;; early-init.el ends here

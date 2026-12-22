@@ -6,10 +6,10 @@
 ;; Método principal (vacío)
 (setq gnus-select-method '(nnnil ""))
 
-;; Método IMAP para Gmail
+;; Método IMAP para Fastmail
 (setq gnus-secondary-select-methods
       '((nnimap "fastmail"
-                (nnimap-address "imap.fastmail.com")  ; Servidor IMAP de Gmail
+                (nnimap-address "imap.fastmail.com")  ; Servidor IMAP de Fastmail
                 (nnimap-server-port 993)            ; Puerto seguro
                 (nnimap-stream ssl)                 ; Conexión SSL
                 (nnimap-authenticator login)        ; Autenticación
