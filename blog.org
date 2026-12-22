@@ -3083,6 +3083,7 @@ Each plist has :id :state :approved :agent :attempts :branch :session-id
     ("resolved" 'potato-state-resolved)
     ("ready" 'potato-state-ready)
     ("gate-failed" 'potato-state-gate-failed)
+    ("interrupted" 'potato-state-gate-failed)
     ("conflict" 'potato-state-conflict)
     ("merged" 'potato-state-merged)
     ("closed" 'potato-state-closed)
@@ -3145,7 +3146,7 @@ and `other' (remaining active states such as queued/resolved)."
         (state (or (plist-get item :state) "queued"))
         (appr (or (plist-get item :approved) "no")))
     (cond
-     ((or (member state '("gate-failed" "conflict"))
+     ((or (member state '("gate-failed" "interrupted" "conflict"))
           (and (equal state "queued")
                (not (equal kind "mission"))
                (not (equal appr "yes"))))
@@ -3161,7 +3162,7 @@ and `other' (remaining active states such as queued/resolved)."
   "Filter ITEMS according to `potato--filter'."
   (pcase potato--filter
     ('active  (seq-remove #'potato--history-item-p items))
-    ('review  (seq-filter (lambda (it) (member (plist-get it :state) '("ready" "resolved" "gate-failed" "conflict"))) items))
+    ('review  (seq-filter (lambda (it) (member (plist-get it :state) '("ready" "resolved" "gate-failed" "interrupted" "conflict"))) items))
     ('mission (seq-filter (lambda (it) (equal (potato--normalize-kind (plist-get it :kind)) "mission")) items))
     ('spike   (seq-filter (lambda (it) (equal (potato--normalize-kind (plist-get it :kind)) "spike")) items))
     ('feat    (seq-filter (lambda (it) (equal (potato--normalize-kind (plist-get it :kind)) "feat")) items))
@@ -3318,7 +3319,7 @@ and `other' (remaining active states such as queued/resolved)."
           ((or "ready" "resolved") (setq ready (1+ ready)))
           ("investigating" (setq inv (1+ inv)))
           ("queued" (setq queued (1+ queued)))
-          ((or "gate-failed" "conflict") (setq fail (1+ fail)))
+          ((or "gate-failed" "interrupted" "conflict") (setq fail (1+ fail)))
           ((or "merged" "closed") (setq done (1+ done))))))
     (when (> run 0)    (push (propertize (format "%d run" run) 'face 'potato-counter-running) parts))
     (when (> ready 0)  (push (propertize (format "%d ready" ready) 'face 'potato-counter-ready) parts))
@@ -3742,6 +3743,7 @@ Keeps text properties (faces); the last column is left untouched."
         ("merged" (propertize "merged" 'face 'potato-state-merged))
         ("closed" (propertize "closed" 'face 'potato-state-closed))
         ("conflict" (propertize "conflict" 'face 'potato-state-conflict))
+        ("interrupted" (propertize "interrupted" 'face 'potato-state-gate-failed))
         ("gate-failed" (propertize "gate failed" 'face 'potato-state-gate-failed))
         ("investigating" (propertize "investigating" 'face 'potato-state-investigating))
         ("resolved" (propertize "resolved" 'face 'potato-state-resolved))
@@ -3808,6 +3810,11 @@ Keeps text properties (faces); the last column is left untouched."
                       (format "gate ✗ (%s)" att)
                     "gate ✗")
                   'face 'potato-check-fail))
+     ((equal state "interrupted")
+      (propertize (if (not (string-empty-p prog))
+                      (format "aborted · %s" prog)
+                    "interrupted")
+                  'face 'potato-check-warn))
      ((equal state "conflict")
       (propertize "rebase main" 'face 'potato-state-conflict))
      ((equal state "queued")
@@ -3845,6 +3852,7 @@ Keeps text properties (faces); the last column is left untouched."
            (propertize "a approve · r rerun" 'face 'potato-next-warn))
           (t (propertize "RET edit · r rerun" 'face 'potato-next-muted))))
         ("conflict" (propertize "r resolve conflict" 'face 'potato-next-warn))
+        ("interrupted" (propertize "r re-run · l log" 'face 'potato-next-warn))
         ("gate-failed" (propertize "l log · L learn · r" 'face 'potato-next-warn))
         ("investigating" (propertize "r probe · P promote" 'face 'potato-state-investigating))
         ("resolved" (propertize "P promote · C close" 'face 'potato-next-ready))
@@ -5182,6 +5190,7 @@ On the collapsible closed/merged history header row, toggles the section."
             (call-interactively #'potato-promote-ticket)
           (potato-run-ticket)))
        ((equal state "gate-failed") (potato-open-log))
+       ((equal state "interrupted") (potato-run-ticket))
        ((equal state "conflict") (potato-run-ticket))
        ((equal state "ready")
         (cond
@@ -11891,24 +11900,19 @@ def main():
                 title = next((l.lstrip("#").strip() for l in lines if l.startswith("#")), "")
             title = title or tid
         state = st.get("STATE") or "queued"
-        interrupted = False
         if state == "running" and not pid_alive(states, tid):
-            state = "queued"
-            interrupted = True
+            state = "interrupted"
         agent = st.get("AGENT") or "-"
         attempts = st.get("ATTEMPTS", "0") or "0"
         max_r = st.get("MAX_RETRIES", default_max) or default_max
         branch = st.get("BRANCH", "factory/" + tid)
         session = st.get("SESSION_ID", "")
         last_ev = ""
-        if interrupted:
-            last_ev = "interrupted (re-run)"
-        else:
-            lef = states / (tid + ".last_event")
-            if lef.is_file():
-                text = lef.read_text(encoding="utf-8", errors="replace")
-                first = text.split("\n", 1)[0] + ("\n" if "\n" in text else "")
-                last_ev = clean(first)[:44]  # same as: head -n1 | tr '\t\r\n' '   ' | cut -c1-44
+        lef = states / (tid + ".last_event")
+        if lef.is_file():
+            text = lef.read_text(encoding="utf-8", errors="replace")
+            first = text.split("\n", 1)[0] + ("\n" if "\n" in text else "")
+            last_ev = clean(first)[:44]  # same as: head -n1 | tr '\t\r\n' '   ' | cut -c1-44
         progress = "%s/%s %s" % (attempts, max_r, last_ev) if last_ev else "%s/%s" % (attempts, max_r)
         feature = header(lines, "FEATURE") or "-"
         fcov = cov.get("FUNC_COV") or "-"
