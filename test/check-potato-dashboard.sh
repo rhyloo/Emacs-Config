@@ -1161,6 +1161,142 @@ cat > "$work/run-tests.el" <<'EOF'
           (kill-buffer dash-buf)))))
   (princ "PASS AC-003-improve-dashboard-14 (edit & re-run merged/closed tickets)\n"))
 
+;; ---------------------------------------------------------------------------
+;; AC-012-dsahboard-improve-1..8:
+;; State-grouped dashboard sections, divider rules, OLD section split,
+;; TAB/S-TAB section navigation without uncollapsing OLD, safe divider actions.
+;; ---------------------------------------------------------------------------
+(defun test-ac-012-state-sections-and-tab-nav ()
+  ;; AC-012-dsahboard-improve-1 & AC-012-dsahboard-improve-8:
+  ;; Verify new section faces are defined with defface specs.
+  (dolist (f '(potato-section-header potato-section-rule potato-history-header))
+    (test-assert (facep f) "AC-012-dsahboard-improve-1: face %S must be defined" f)
+    (test-assert (get f 'face-defface-spec)
+                 "AC-012-dsahboard-improve-1: face %S must have defface spec" f))
+  (let* ((potato-factory-executable test-mock-factory)
+         (state-file (expand-file-name "mock-ac012.tsv" test-work-dir))
+         (process-environment (cons (concat "MOCK_STATE_FILE=" state-file) process-environment)))
+    ;; Mix tickets in intentionally scrambled order across all 4 active groups + OLD
+    (with-temp-file state-file
+      (insert
+       "010-merged\tmerged\tyes\tmock-agent\t1/3\tfactory/010-merged\t\t\t-\t2/2\t-\tMerged old\t-\tfeat\t#10\n"
+       "004-queued-ok\tqueued\tyes\tmock-agent\t0/3\tfactory/004-queued-ok\t\t\t-\t-\t-\tQueued approved\t-\tfeat\t-\n"
+       "003-ready\tready\tyes\tmock-agent\t1/3\tfactory/003-ready\t\t\t-\t3/3\t-\tReady to merge\tok\tfeat\t-\n"
+       "002-running\trunning\tyes\tmock-agent\t1/3\tfactory/002-running\t\t\t-\t-\t-\tRunning now\t-\tfix\t-\n"
+       "001-check\tqueued\tno\tmock-agent\t0/3\tfactory/001-check\t\t\t-\t-\t-\tNeeds criteria check\t-\tfeat\t-\n"
+       "005-failed\tgate-failed\tyes\tmock-agent\t1/3\tfactory/005-failed\t\t\t-\t1/3\t-\tGate failed\t-\tfix\t-\n"
+       "006-invest\tinvestigating\tyes\tmock-agent\t0/3\tfactory/006-invest\t\t\t-\t-\t-\tInvestigating bug\t-\tmission\t-\n"
+       "007-resolved\tresolved\tyes\tmock-agent\t1/3\tfactory/007-resolved\t\t\t-\t-\t-\tResolved mission\t-\tmission\t-\n"
+       "011-closed\tclosed\tyes\tmock-agent\t0/3\tfactory/011-closed\t\t\t-\t-\t-\tClosed old\t-\tmission\t-\n"))
+    (delete-other-windows)
+    (potato-dashboard test-mock-repo)
+    (let ((dash-buf (current-buffer)))
+      ;; AC-012-dsahboard-improve-2: deterministic ordering:
+      ;; attention -> running -> ready -> other -> OLD
+      (let ((row-ids (mapcar #'car tabulated-list-entries)))
+        (test-assert (equal row-ids
+                            '(potato--section-attention "001-check" "005-failed"
+                              potato--section-running   "002-running" "006-invest"
+                              potato--section-ready     "003-ready"
+                              potato--section-other     "004-queued-ok" "007-resolved"
+                              potato--history-section))
+                     "AC-012-dsahboard-improve-2: unexpected grouped row order: %S" row-ids))
+      ;; AC-012-dsahboard-improve-1: divider rules styled with defined faces & OLD has its own ═ rule
+      (let ((att-entry (assq 'potato--section-attention tabulated-list-entries))
+            (old-entry (assq potato--history-row-id tabulated-list-entries)))
+        (test-assert (string-match-p "─" (aref (cadr att-entry) 2))
+                     "AC-012-dsahboard-improve-1: active section header has ─ rule")
+        (test-assert (eq (get-text-property 0 'face (aref (cadr att-entry) 0))
+                         'potato-section-header)
+                     "AC-012-dsahboard-improve-1: active section uses potato-section-header")
+        (test-assert (string-match-p "═" (aref (cadr old-entry) 2))
+                     "AC-012-dsahboard-improve-1: OLD section has distinct ═ divider rule"))
+      ;; AC-012-dsahboard-improve-4 & AC-012-dsahboard-improve-5:
+      ;; Keymap binds TAB/<tab> to potato-next-section, <backtab>/S-TAB to potato-prev-section,
+      ;; O to potato-toggle-history. TAB navigates sections without uncollapsing OLD!
+      (test-assert (eq (lookup-key potato-mode-map (kbd "TAB")) #'potato-next-section)
+                   "AC-012-dsahboard-improve-4: TAB bound to potato-next-section")
+      (test-assert (eq (lookup-key potato-mode-map (kbd "<tab>")) #'potato-next-section)
+                   "AC-012-dsahboard-improve-4: <tab> bound to potato-next-section")
+      (test-assert (eq (lookup-key potato-mode-map (kbd "<backtab>")) #'potato-prev-section)
+                   "AC-012-dsahboard-improve-4: <backtab> bound to potato-prev-section")
+      (test-assert (eq (lookup-key potato-mode-map (kbd "S-TAB")) #'potato-prev-section)
+                   "AC-012-dsahboard-improve-4: S-TAB bound to potato-prev-section")
+      (test-assert (eq (lookup-key potato-mode-map (kbd "O")) #'potato-toggle-history)
+                   "AC-012-dsahboard-improve-5: O bound to potato-toggle-history")
+      (test-assert (null potato--history-expanded)
+                   "AC-012-dsahboard-improve-5: OLD collapsed by default")
+      ;; Navigate forward through every section and wrap around
+      (test-assert (potato--goto-ticket 'potato--section-attention)
+                   "AC-012-dsahboard-improve-4: starts at first section")
+      (let ((expected-fwd '(potato--section-running
+                            potato--section-ready
+                            potato--section-other
+                            potato--history-section
+                            potato--section-attention)))
+        (dolist (exp expected-fwd)
+          (potato-next-section)
+          (test-assert (eq (tabulated-list-get-id) exp)
+                       "AC-012-dsahboard-improve-4: TAB expected %S, got %S"
+                       exp (tabulated-list-get-id))
+          (test-assert (null potato--history-expanded)
+                       "AC-012-dsahboard-improve-4: TAB must never uncollapse OLD")))
+      ;; Navigate backward with potato-prev-section (wraps to OLD, then other, ...)
+      (potato-prev-section)
+      (test-assert (eq (tabulated-list-get-id) potato--history-row-id)
+                   "AC-012-dsahboard-improve-4: S-TAB wraps to OLD")
+      (test-assert (null potato--history-expanded)
+                   "AC-012-dsahboard-improve-4: S-TAB must never uncollapse OLD")
+      (potato-prev-section)
+      (test-assert (eq (tabulated-list-get-id) 'potato--section-other)
+                   "AC-012-dsahboard-improve-4: S-TAB moves to previous section")
+      ;; Cursor position on a section divider is preserved across refresh
+      (potato-refresh)
+      (test-assert (eq (tabulated-list-get-id) 'potato--section-other)
+                   "AC-012-dsahboard-improve-4: cursor preserved on section divider after refresh")
+      ;; AC-012-dsahboard-improve-5: explicit RET on OLD header still expands/collapses
+      (test-assert (potato--goto-ticket potato--history-row-id) "AC-012-dsahboard-improve-5: goto OLD")
+      (potato-open-ticket)
+      (test-assert potato--history-expanded "AC-012-dsahboard-improve-5: RET expands OLD")
+      (potato-open-ticket)
+      (test-assert (null potato--history-expanded) "AC-012-dsahboard-improve-5: RET collapses OLD")
+      ;; AC-012-dsahboard-improve-6: ticket-specific actions on active section divider rows
+      ;; signal clean user-error without crashing or corrupting state.
+      (test-assert (potato--goto-ticket 'potato--section-attention)
+                   "AC-012-dsahboard-improve-6: move to active section divider")
+      (let ((panel-before potato--panel))
+        (dolist (fn '(potato-open-ticket potato-next-step potato-run-ticket
+                      potato-refine-ticket potato-toggle-approve potato-merge-ticket
+                      potato-open-diff potato-open-log potato-delete-ticket
+                      potato-try-ticket potato-review-ticket))
+          (let ((signaled (condition-case nil
+                              (progn (funcall fn) nil)
+                            (user-error t))))
+            (test-assert signaled
+                         "AC-012-dsahboard-improve-6: %S on section divider must signal user-error" fn)))
+        (test-assert (equal potato--panel panel-before)
+                     "AC-012-dsahboard-improve-6: panel state unchanged after divider actions"))
+      ;; AC-012-dsahboard-improve-3: empty active groups must NOT render divider rows
+      (with-temp-file state-file
+        (insert
+         "003-ready\tready\tyes\tmock-agent\t1/3\tfactory/003-ready\t\t\t-\t3/3\t-\tOnly ready\tok\tfeat\t-\n"))
+      (potato-refresh)
+      (let ((row-ids (mapcar #'car tabulated-list-entries)))
+        (test-assert (equal row-ids '(potato--section-ready "003-ready"))
+                     "AC-012-dsahboard-improve-3: only non-empty group rendered, got %S" row-ids))
+      ;; Single-group TAB stays cleanly on that section without error
+      (goto-char (point-min))
+      (potato-next-section)
+      (test-assert (eq (tabulated-list-get-id) 'potato--section-ready)
+                   "AC-012-dsahboard-improve-3: TAB on single section stays cleanly")
+      ;; AC-012-dsahboard-improve-7: filter cycling (/) remains intact and flat in non-active views
+      (potato-cycle-filter) ; review
+      (test-assert (eq potato--filter 'review) "AC-012-dsahboard-improve-7: filter cycled to review")
+      (test-assert (equal (mapcar #'car tabulated-list-entries) '("003-ready"))
+                   "AC-012-dsahboard-improve-7: non-active filter shows flat ticket list")
+      (kill-buffer dash-buf)))
+  (princ "PASS AC-012-dsahboard-improve-1..8 (state sections, dividers, OLD rule, TAB nav)\n"))
+
 (test-ac-1-english-ui)
 (test-ac-2-and-3-batching-and-runtime-efficiency)
 (test-ac-4-auto-focus-created-tickets)
@@ -1173,6 +1309,7 @@ cat > "$work/run-tests.el" <<'EOF'
 (test-ac-2c-and-12-kill-buffer-cleanup)
 (test-ac-13-collapsible-history)
 (test-ac-14-edit-and-rerun-history)
+(test-ac-012-state-sections-and-tab-nav)
 (princ "ALL DASHBOARD TESTS PASSED\n")
 EOF
 
