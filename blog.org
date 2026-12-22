@@ -3412,8 +3412,8 @@ and `other' (remaining active states such as queued/resolved)."
                                         (and (plist-get entry :id) t)))))
 
 (defun potato--summary-badges ()
-  "Return compact propertized status counters for the dashboard header."
-  (let ((run 0) (ready 0) (inv 0) (queued 0) (fail 0) (done 0) parts)
+  "Return compact propertized active status counters for the dashboard header."
+  (let ((run 0) (ready 0) (inv 0) (queued 0) (fail 0) parts)
     (dolist (it potato--items)
       (if (potato--active-op (plist-get it :id))
           (setq run (1+ run))
@@ -3422,38 +3422,23 @@ and `other' (remaining active states such as queued/resolved)."
           ((or "ready" "resolved") (setq ready (1+ ready)))
           ("investigating" (setq inv (1+ inv)))
           ("queued" (setq queued (1+ queued)))
-          ((or "gate-failed" "interrupted" "conflict") (setq fail (1+ fail)))
-          ((or "merged" "closed") (setq done (1+ done))))))
+          ((or "gate-failed" "interrupted" "conflict") (setq fail (1+ fail))))))
     (when (> run 0)    (push (propertize (format "%d run" run) 'face 'potato-counter-running) parts))
     (when (> ready 0)  (push (propertize (format "%d ready" ready) 'face 'potato-counter-ready) parts))
     (when (> fail 0)   (push (propertize (format "%d failed" fail) 'face 'potato-counter-failed) parts))
     (when (> inv 0)    (push (propertize (format "%d probing" inv) 'face 'potato-counter-probing) parts))
     (when (> queued 0) (push (propertize (format "%d queued" queued) 'face 'potato-counter-queued) parts))
-    (when (> done 0)
-      (push (propertize (format "%d %s" done
-                                (if (and (eq potato--filter 'active)
-                                         (not potato--history-expanded))
-                                    "hidden"
-                                  "closed"))
-                        'face 'potato-counter-done)
-            parts))
     (if parts
         (string-join (nreverse parts) (propertize " · " 'face 'potato-header-separator))
       "")))
 
 (defun potato--format-repo-context ()
-  "Return propertized repo, branch, agent, and delivery header segment."
-  (let* ((name (or potato--repo-name
-                   (and potato--root
-                        (file-name-nondirectory (directory-file-name potato--root)))
-                   "?"))
+  "Return propertized agent, branch, and optional github header segment."
+  (let* ((agent (upcase (or potato--agent-label "?")))
          (branch (or potato--repo-branch "?"))
-         (agent (or potato--agent-label "?"))
-         (delivery-label (if (equal potato--delivery "pr") "github" "local")))
-    (concat (propertize name 'face 'potato-header-repo)
-            (propertize (format " (%s)" branch) 'face 'potato-header-meta)
-            " "
-            (propertize (format "[%s · %s]" agent delivery-label) 'face 'potato-header-meta))))
+         (gh (if (equal potato--delivery "pr") " [github]" "")))
+    (concat (propertize agent 'face 'potato-header-repo)
+            (propertize (format " (%s)%s" branch gh) 'face 'potato-header-meta))))
 
 (defun potato--display-effort ()
   "Return the active reasoning effort label without spawning subprocesses."
@@ -3533,8 +3518,8 @@ Rejects malformed lines without throwing errors."
                   ((< low 50) 'potato-header-quota-warn)
                   (t 'potato-header-quota-ok)))
            (text (if (string-empty-p cd)
-                     (format "[quota %d%%%% · wk %d%%%%]" p5 pw)
-                   (format "[quota %d%%%% (%s) · wk %d%%%%]" p5 cd pw))))
+                     (format "Q: %d%%%% W: %d%%%%" p5 pw)
+                   (format "%s -> Q: %d%%%% W: %d%%%%" cd p5 pw))))
       (propertize text 'face face))))
 
 (defun potato--invalidate-quota (&optional buf)
