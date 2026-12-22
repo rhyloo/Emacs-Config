@@ -1297,6 +1297,53 @@ cat > "$work/run-tests.el" <<'EOF'
       (kill-buffer dash-buf)))
   (princ "PASS AC-012-dsahboard-improve-1..8 (state sections, dividers, OLD rule, TAB nav)\n"))
 
+;; ---------------------------------------------------------------------------
+;; AC-013-1, AC-013-2, AC-013-3, AC-013-4, AC-013-5, AC-013-6:
+;; Suppress desktop notifications in batch/noninteractive mode while keeping
+;; echo-area messages and interactive unfocused desktop notifications intact.
+;; ---------------------------------------------------------------------------
+(defun test-ac-013-no-batch-desktop-notifications ()
+  (require 'notifications nil t)
+  (let ((notify-calls nil)
+        (messages nil))
+    (cl-letf (((symbol-function 'dbus-ping)
+               (lambda (&rest _) t))
+              ((symbol-function 'notifications-notify)
+               (lambda (&rest args) (push args notify-calls)))
+              ((symbol-function 'message)
+               (lambda (fmt &rest args) (push (apply #'format fmt args) messages))))
+      ;; AC-013-1, AC-013-2, AC-013-4, AC-013-6:
+      ;; In emacs --batch (noninteractive = t) with potato-desktop-notify = t,
+      ;; potato--notify must NOT send a desktop notification, but MUST log via message.
+      (test-assert noninteractive "AC-013-1: test must run in batch mode (noninteractive = t)")
+      (let ((potato-desktop-notify t))
+        (potato--notify "potato: 001 - done"))
+      (test-assert (null notify-calls)
+                   "AC-013-1/AC-013-6: batch mode must not invoke notifications-notify, got %S"
+                   notify-calls)
+      (test-assert (equal messages '("potato: 001 - done"))
+                   "AC-013-4: potato--notify must still log via message in batch mode, got %S"
+                   messages)
+      ;; AC-013-5:
+      ;; When noninteractive is nil, potato-desktop-notify is t, and frame is unfocused,
+      ;; potato--notify MUST still invoke notifications-notify with :title "potato" and :body msg.
+      (setq notify-calls nil
+            messages nil)
+      (cl-letf (((symbol-function 'potato--frame-focused-p) (lambda () nil)))
+        (let ((noninteractive nil)
+              (potato-desktop-notify t))
+          (potato--notify "potato: 002 - done")))
+      (test-assert (= (length notify-calls) 1)
+                   "AC-013-5: interactive unfocused mode must invoke notifications-notify once, got %S"
+                   notify-calls)
+      (test-assert (equal (car notify-calls) '(:title "potato" :body "potato: 002 - done"))
+                   "AC-013-5: notifications-notify args mismatch: %S"
+                   (car notify-calls))
+      (test-assert (equal messages '("potato: 002 - done"))
+                   "AC-013-5: interactive mode must also log via message, got %S"
+                   messages)))
+  (princ "PASS AC-013-1..6 (batch desktop notification suppression & interactive notification)\n"))
+
 (test-ac-1-english-ui)
 (test-ac-2-and-3-batching-and-runtime-efficiency)
 (test-ac-4-auto-focus-created-tickets)
@@ -1310,6 +1357,7 @@ cat > "$work/run-tests.el" <<'EOF'
 (test-ac-13-collapsible-history)
 (test-ac-14-edit-and-rerun-history)
 (test-ac-012-state-sections-and-tab-nav)
+(test-ac-013-no-batch-desktop-notifications)
 (princ "ALL DASHBOARD TESTS PASSED\n")
 EOF
 

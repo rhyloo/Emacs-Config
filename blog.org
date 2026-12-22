@@ -4768,7 +4768,7 @@ interactive buffers (ticket `.org', comint Try) use the C-c p prefix instead.")
 (defun potato--notify (msg)
   "Show MSG in the echo area; also as a desktop notification when unfocused."
   (message "%s" msg)
-  (when (and potato-desktop-notify (not (potato--frame-focused-p))
+  (when (and (not noninteractive) potato-desktop-notify (not (potato--frame-focused-p))
              (require 'notifications nil t) (fboundp 'notifications-notify)
              (fboundp 'dbus-ping)
              (ignore-errors (dbus-ping :session "org.freedesktop.Notifications" 300)))
