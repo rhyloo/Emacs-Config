@@ -128,7 +128,12 @@
     (call-process (expand-file-name invocation-name invocation-directory)
                   nil nil nil "--batch" "-Q" "--eval"
                   (format "(progn (require 'ob-tangle) (org-babel-tangle-file %S %S))"
-                          org-file el-file)))
+                          org-file el-file))
+    ;; If only external :tangle blocks (e.g. potato/*) changed, blog.el content
+    ;; is unchanged and keeps its older mtime — bump it so we don't re-tangle on
+    ;; every single startup.
+    (when (file-exists-p el-file)
+      (set-file-times el-file)))
   (load el-file nil t))
 ;; -----------------------------------------------------------------------------
 (provide 'init)
