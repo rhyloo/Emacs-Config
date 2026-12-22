@@ -11653,8 +11653,18 @@ This repository runs a *high-trust loop*: the repository itself judges whether a
 2. **Never weaken the gate.** Do not relax compiler flags, disable sanitizers/linters, add blanket suppressions (`# noqa`, `# type: ignore`, `eslint-disable`), skip/delete existing tests, or write tautological assertions. These are enforced deterministically by `check-guardrails.py` and `.git/potato/rules.d/`.
 3. **Keep the repository clean.** Do not create factory metadata files or stray scratch files in the working tree.
 4. **You are not done until the gate, executable rules, guardrails, and runtime smoke check pass.** The verification pipeline must exit with status 0 cleanly.
-5. **Write tests for your changes.** Every new feature or bug fix must include tests covering normal and edge cases.
+5. **Write tests for your changes.** Every new feature or bug fix must include concise, high-signal tests covering normal and edge cases (never bloated boilerplate).
 6. **Keep commits small and focused.** If you commit, write a concise message; otherwise the orchestrator commits your verified changes after the gate passes.
+
+## Simplicity Ladder (YAGNI-first / Ponytail)
+
+Before writing new code, walk this ladder in order:
+1. **Does it need to exist?** Skip unrequested features, speculative config flags, and premature abstractions.
+2. **Is it already in the codebase?** Reuse existing helpers, patterns, and data structures.
+3. **Does the standard library / built-in cover it?** Prefer stdlib/built-ins over adding dependencies or wrapper layers.
+4. **Can it be minimal and direct?** Write the smallest clear change that satisfies every acceptance criterion.
+
+Be ruthless against bloat, **never** against correctness, edge cases, or test coverage.
 #+end_src
 
 #+begin_src markdown -i :tangle potato/templates/constitution-base.md :mkdirp yes :comments no :padline no :noweb no :eval no
