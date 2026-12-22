@@ -2271,15 +2271,27 @@ opens another repo.
 Layout: =C-c p f= opens the 5-column dashboard (=Tipo=, =Fase=, =Título=,
 =Check=, =Siguiente=) in the current window and uses one reusable detail
 panel below it. Four work types share one clean pipeline: =MISSION= (=i=,
-pre-PR diagnostic investigation using =SYSTEM.md=), =SPIKE= (=p=,
-low-ceremony experiment), =FEAT= (=n=, new feature), and =FIX= (=b=,
-reproduce-first bug/PR fix). =SPC= advances the ticket at point along the
-exact step shown in =Siguiente=, =L= turns failures into executable rules or
-repo skills, =/= cycles filters (hiding =merged=/=closed= by default), and
-=RET= opens the detail panel =[Ticket] [Log] [Diff] [Try] [Review]=
-(=TAB=, =S-TAB=, =1=-=5=; =C-c p= prefix inside editable or interactive
-buffers). Moving point in the dashboard follows along, =q= goes back to the
-dashboard and =Q= or =C-c p q= closes the panel.
+read-only diagnostic investigation via =SYSTEM.md= -> promote or close),
+=SPIKE= (=p=, low-ceremony isolated worktree experiment -> try, promote, or
+merge), =FEAT= (=n=, full feature lifecycle: Refine -> Approve -> Run -> Gate
+-> Deliver), and =FIX= (=b=, reproduce-first bug/PR fix -> Gate -> Deliver).
+=SPC= advances the ticket at point along the exact step shown in =Siguiente=,
+=L= turns failures into executable rules or repo skills, =/= cycles filters
+(hiding =merged=/=closed= by default), and =RET= opens the detail panel
+=[Ticket] [Log] [Diff] [Try] [Review]= (=TAB=, =S-TAB=, =1=-=5=; =C-c p=
+prefix inside editable or interactive buffers). Moving point in the dashboard
+follows along, =q= goes back to the dashboard and =Q= or =C-c p q= closes the
+panel.
+
+Help menu: pressing =?= (=potato-menu=) opens an instant, in-memory English
+transient help menu (=potato--transient-menu=, up to 20 essential single-key
+actions, fitting within 100 columns) organized into four workflow-ordered
+sections: *Operation Modes / Create* (documenting =MISSION=, =SPIKE=, =FEAT=,
+and =FIX= with their purpose and workflow stages), *Workflow*, *Inspect &
+Deliver*, and *Dashboard Controls*. Secondary commands remain bound directly
+in =potato-mode-map= (and Spec Kit lives under =S= / =potato-spec-menu=).
+When =transient= is unavailable, =?= falls back to displaying the one-line
+English =potato--key-hint= summary in the echo area.
 
 #+begin_src emacs-lisp -i :tangle potato/potato.el :mkdirp yes :comments no :padline no :noweb no :eval no
 ;;; potato.el --- Local software factory dashboard for Emacs -*- lexical-binding: t; -*-
@@ -2327,6 +2339,7 @@ dashboard and =Q= or =C-c p q= closes the panel.
 (declare-function transient-define-prefix "transient" (name arglist &rest args))
 (declare-function transient-prefix "transient" (&rest args))
 (declare-function transient-setup "transient" (&rest args))
+(declare-function transient-quit-one "transient" ())
 (declare-function vterm "vterm" (&optional arg))
 (declare-function vterm-send-string "vterm" (string &optional paste-p))
 (declare-function vterm-send-return "vterm" ())
@@ -2529,8 +2542,8 @@ same folder basename already points to a different repository."
   "Active ticket filter: `active', `review', kind, or `all'.")
 
 (defconst potato--key-hint
-  "i misión  p spike  n feat  b fix  SPC avanzar  L aprender  / filtrar  ? todo"
-  "One-line key hint shown in the dashboard header.")
+  "i mission  p spike  n feat  b fix  SPC next  RET panel  / filter  ? help"
+  "One-line English key hint shown in the dashboard header and `?` fallback.")
 
 ;;; Helpers
 
@@ -4430,9 +4443,10 @@ With prefix argument BROWSE, open the rules.d directory in dired instead."
 
 (with-eval-after-load 'transient
   (transient-define-prefix potato-spec-menu ()
-    "Spec Kit (big features) & fast spike menu for potato-phy."
-    [["Spike rápido vs. Spec Kit completo (privado vía .git/info/exclude)"
-      ("f" "Spike rápido (baja ceremonia)" potato-quick-prototype)
+    "Spec Kit (large features) and quick spike menu for potato-phy."
+    [["Quick Spike vs. Full Spec Kit (private via .git/info/exclude)"
+      :pad-keys t
+      ("f" "Quick spike (low ceremony)" potato-quick-prototype)
       ("i" "Init Spec Kit (pick integration)" potato-spec-init)
       ("C" "Constitution" potato-spec-constitution)
       ("n" "New feature (specify)" potato-spec-new)
@@ -4441,51 +4455,40 @@ With prefix argument BROWSE, open the rules.d directory in dired instead."
       ("t" "Generate tasks" potato-spec-tasks)
       ("T" "Convert tasks -> tickets" potato-spec-to-tickets)]])
   (transient-define-prefix potato--transient-menu ()
-    "Quick menu for potato-phy v3."
-    [["Crear & Flujo"
-      ("SPC" "Siguiente paso recomendado" potato-next-step)
-      ("i" "Nueva MISSION (investigar con SYSTEM.md)" potato-new-mission)
-      ("p" "Nuevo SPIKE (experimento rápido)" potato-quick-prototype)
-      ("n" "Nueva FEAT (funcionalidad)" potato-new-ticket)
-      ("b" "Nuevo FIX (bug / reproduce-first)" potato-new-fix)
-      ("P" "Promover MISSION/SPIKE -> FIX/FEAT/SPIKE" potato-promote-ticket)
-      ("C" "Cerrar sin fusionar código" potato-close-ticket)
-      ("S" "Spec Kit menu (arquitectura grande)" potato-spec-menu)
-      ("RET" "Abrir panel detalle (TAB/1-5)" potato-open-ticket)
-      ("/" "Ciclar filtro (active/review/tipo/all)" potato-cycle-filter)
-      ("g" "Refrescar" potato-refresh)]
-     ["Ejecutar, Probar & Inspeccionar"
-      ("c" "Refinar criterios (solo lectura)" potato-refine-ticket)
-      ("a" "Aprobar criterios" potato-toggle-approve)
-      ("r" "Ejecutar / sondear misión" potato-run-ticket)
-      ("R" "Ejecutar cola aprobada" potato-run-all)
-      ("t" "Probar en vivo (C-u muestra salida)" potato-try-ticket)
-      ("V" "Smoke check runtime automático" potato-verify-runtime)
-      ("X" "Mutation testing en el diff" potato-mutate-ticket)
-      ("l" "Ver log en panel" potato-open-log)
-      ("f" "Seguir log en vivo" potato-follow-log)
-      ("s" "Reanudar sesión en terminal" potato-open-session)
-      ("T" "Explorar worktree (dired)" potato-browse-worktree)
-      ("y" "Alternar TRY required/auto" potato-toggle-try-required)
-      ("k" "Borrar ticket" potato-delete-ticket)]
-     ["Entrega, Aprender & Repo"
-      ("m" "Entregar (PR en github / merge local; C-u local)" potato-merge-ticket)
-      ("H" "Importar Issue o PR de GitHub" potato-gh-import)
-      ("Y" "Sincronizar comentarios/CI de PR" potato-pr-sync)
-      ("L" "Aprender del fallo -> regla o skill" potato-learn-from-ticket)
-      ("u" "Añadir regla ejecutable (C-u: rules.d)" potato-add-rule)
-      ("E" "Abrir/crear SYSTEM.md (banco y target)" potato-open-system-doc)
-      ("d" "Diff en panel (C-u: magit)" potato-open-diff)
-      ("v" "Revisar con otro agente" potato-review-ticket)
-      ("Q" "Cerrar panel detalle" potato-close-panel)
-      ("e" "Abrir check.sh privado" potato-open-gate)
-      ("D" "Proponer/mejorar gate con agente" potato-gate-draft)
-      ("G" "Alternar aprobación del gate" potato-toggle-approve-gate)
-      ("w" "Cambiar agente" potato-set-agent)
-      ("o" "Cambiar repositorio" potato-switch-repo)
-      ("I" "Init proyecto nuevo" potato-init-project)
-      ("A" "Adoptar repo existente" potato-adopt-repo)
-      ("M" "Migrar repo antiguo a .git/potato" potato-migrate-repo)]]))
+    "Workflow-ordered help menu for potato-phy covering all four operation modes."
+    ["Operation Modes / Create"
+     :pad-keys t
+     ("i" "MISSION  Read-only diagnostic investigation via SYSTEM.md -> promote or close" potato-new-mission)
+     ("p" "SPIKE    Low-ceremony isolated worktree experiment -> try, promote, or merge" potato-quick-prototype)
+     ("n" "FEAT     Full feature lifecycle: Refine -> Approve -> Run -> Gate -> Deliver" potato-new-ticket)
+     ("b" "FIX      Reproduce-first bug/PR fix -> Gate -> Deliver" potato-new-fix)]
+    [["Workflow"
+      :pad-keys t
+      ("SPC" "Next recommended step" potato-next-step)
+      ("r"   "Run agent / probe" potato-run-ticket)
+      ("P"   "Promote mission/spike" potato-promote-ticket)
+      ("C"   "Close without merge" potato-close-ticket)
+      ("S"   "Spec Kit sub-menu" potato-spec-menu)]
+     ["Inspect & Deliver"
+      :pad-keys t
+      ("RET" "Detail panel (TAB/1-5)" potato-open-ticket)
+      ("l"   "Live log in panel" potato-open-log)
+      ("d"   "Diff (C-u: magit)" potato-open-diff)
+      ("t"   "Try live (C-u: out)" potato-try-ticket)
+      ("m"   "Deliver (PR / merge)" potato-merge-ticket)]
+     ["Dashboard Controls"
+      :pad-keys t
+      ("/" "Cycle filter" potato-cycle-filter)
+      ("g" "Refresh dashboard" potato-refresh)
+      ("w" "Switch agent" potato-set-agent)
+      ("o" "Switch repo" potato-switch-repo)
+      ("k" "Delete ticket" potato-delete-ticket)
+      ("Q" "Close detail panel" potato-close-panel)]]
+    (interactive)
+    (transient-setup 'potato--transient-menu)
+    (let ((map (bound-and-true-p transient--transient-map)))
+      (when (keymapp map)
+        (define-key map (kbd "q") #'transient-quit-one)))))
 
 (defun potato-spec-dispatch ()
   "Open the Spec Kit transient menu, or prompt for a Spec Kit phase."
@@ -4507,7 +4510,7 @@ With prefix argument BROWSE, open the rules.d directory in dired instead."
         ("to-tickets" (call-interactively #'potato-spec-to-tickets))))))
 
 (defun potato-menu ()
-  "Open the transient menu for potato-phy, or show a short key summary."
+  "Open the potato-phy help menu, or show the English key summary in the echo area."
   (interactive)
   (require 'transient nil t)
   (if (fboundp 'potato--transient-menu)
