@@ -159,6 +159,16 @@ case "$CMD" in
   agent)
     printf 'mock-agent\n'
     ;;
+  usage)
+    if [[ -n "${MOCK_USAGE_SLEEP:-}" ]]; then
+      sleep "$MOCK_USAGE_SLEEP"
+    fi
+    if [[ -n "${MOCK_USAGE_FILE:-}" && -f "$MOCK_USAGE_FILE" ]]; then
+      cat "$MOCK_USAGE_FILE"
+    elif [[ -n "${MOCK_USAGE_OUT:-}" ]]; then
+      printf '%s\n' "$MOCK_USAGE_OUT"
+    fi
+    ;;
   potato-dir)
     mkdir -p "${REPO:-/tmp}/.git/potato/tickets" "${REPO:-/tmp}/.git/potato/logs"
     printf '%s/.git/potato\n' "${REPO:-/tmp}"
@@ -1201,16 +1211,34 @@ cat > "$work/run-tests.el" <<'EOF'
                               potato--section-other     "004-queued-ok" "007-resolved"
                               potato--history-section))
                      "AC-012-dsahboard-improve-2: unexpected grouped row order: %S" row-ids))
-      ;; AC-012-dsahboard-improve-1: divider rules styled with defined faces & OLD has its own ═ rule
+      ;; AC-012-dsahboard-improve-1: clean section headers without ASCII/box-drawing dash clutter,
+      ;; styled with full-width section faces & distinct OLD header bar.
       (let ((att-entry (assq 'potato--section-attention tabulated-list-entries))
             (old-entry (assq potato--history-row-id tabulated-list-entries)))
-        (test-assert (string-match-p "─" (aref (cadr att-entry) 2))
-                     "AC-012-dsahboard-improve-1: active section header has ─ rule")
+        (dotimes (i (length (cadr att-entry)))
+          (test-assert (not (string-match-p "[─═]" (aref (cadr att-entry) i)))
+                       "AC-012-dsahboard-improve-1: active section col %d must not contain dash rules" i))
+        (dotimes (i (length (cadr old-entry)))
+          (test-assert (not (string-match-p "[─═]" (aref (cadr old-entry) i)))
+                       "AC-012-dsahboard-improve-1: OLD section col %d must not contain dash rules" i))
         (test-assert (eq (get-text-property 0 'face (aref (cadr att-entry) 0))
                          'potato-section-header)
                      "AC-012-dsahboard-improve-1: active section uses potato-section-header")
-        (test-assert (string-match-p "═" (aref (cadr old-entry) 2))
-                     "AC-012-dsahboard-improve-1: OLD section has distinct ═ divider rule"))
+        (test-assert (eq (get-text-property 0 'face (aref (cadr old-entry) 0))
+                         'potato-history-header)
+                     "AC-012-dsahboard-improve-1: OLD section uses potato-history-header")
+        (test-assert (potato--goto-ticket 'potato--section-attention)
+                     "AC-012-dsahboard-improve-1: goto attention header")
+        (test-assert (let ((f (get-text-property (line-end-position) 'face)))
+                       (or (eq f 'potato-section-rule)
+                           (and (listp f) (memq 'potato-section-rule f))))
+                     "AC-012-dsahboard-improve-1: active section row styled full-width")
+        (test-assert (potato--goto-ticket potato--history-row-id)
+                     "AC-012-dsahboard-improve-1: goto OLD header")
+        (test-assert (let ((f (get-text-property (line-end-position) 'face)))
+                       (or (eq f 'potato-history-header)
+                           (and (listp f) (memq 'potato-history-header f))))
+                     "AC-012-dsahboard-improve-1: OLD section row styled full-width"))
       ;; AC-012-dsahboard-improve-4 & AC-012-dsahboard-improve-5:
       ;; Keymap binds TAB/<tab> to potato-next-section, <backtab>/S-TAB to potato-prev-section,
       ;; O to potato-toggle-history. TAB navigates sections without uncollapsing OLD!
@@ -1344,6 +1372,155 @@ cat > "$work/run-tests.el" <<'EOF'
                    messages)))
   (princ "PASS AC-013-1..6 (batch desktop notification suppression & interactive notification)\n"))
 
+;; ---------------------------------------------------------------------------
+;; AC-014-investigate-we-can-show-token-usage-reim-3..8:
+;; AC-014-investigate-we-can-show-token-usage-reim-8 (tangle, zero-warning byte-compile, tests)
+;; Async quota badge, TTL cache, deduplication, countdown & TSV invariants
+;; ---------------------------------------------------------------------------
+(defun test-ac-014-quota-and-countdown ()
+  ;; AC-014-investigate-we-can-show-token-usage-reim-6:
+  ;; Local countdown formatting: monotonic, clamps past/zero to 0m, compact, 0 subprocesses.
+  (let ((subproc-calls 0)
+        (base (potato--parse-iso8601-utc "2026-12-23T00:00:00Z")))
+    (test-assert (numberp base) "AC-014-6: parse ISO-8601 UTC")
+    (cl-letf (((symbol-function 'call-process)
+               (lambda (&rest _) (setq subproc-calls (1+ subproc-calls)) 0))
+              ((symbol-function 'make-process)
+               (lambda (&rest _) (setq subproc-calls (1+ subproc-calls)) nil)))
+      ;; Past & zero deltas clamp to 0m
+      (test-assert (equal (potato--format-countdown "2026-12-22T23:00:00Z" base) "0m")
+                   "AC-014-6: past delta clamps to 0m")
+      (test-assert (equal (potato--format-countdown "2026-12-23T00:00:00Z" base) "0m")
+                   "AC-014-6: zero delta clamps to 0m")
+      ;; Minutes, hours, days formats
+      (test-assert (equal (potato--format-countdown "2026-12-23T00:45:00Z" base) "45m")
+                   "AC-014-6: <M>m format")
+      (test-assert (equal (potato--format-countdown "2026-12-23T04:38:00Z" base) "4h38m")
+                   "AC-014-6: <N>h<M>m format")
+      (test-assert (equal (potato--format-countdown "2026-12-29T13:00:00Z" base) "6d13h")
+                   "AC-014-6: <N>d<M>h format")
+      ;; Monotonicity check across increasing timestamps
+      (let* ((t1 (potato--parse-iso8601-utc "2026-12-23T00:10:00Z"))
+             (t2 (potato--parse-iso8601-utc "2026-12-23T01:10:00Z"))
+             (t3 (potato--parse-iso8601-utc "2026-12-24T01:10:00Z")))
+        (test-assert (< (- t1 base) (- t2 base) (- t3 base)) "AC-014-6: ordered deltas")
+        (test-assert (equal (potato--format-countdown "2026-12-23T00:10:00Z" base) "10m") "AC-014-6: t1")
+        (test-assert (equal (potato--format-countdown "2026-12-23T01:10:00Z" base) "1h10m") "AC-014-6: t2")
+        (test-assert (equal (potato--format-countdown "2026-12-24T01:10:00Z" base) "1d1h") "AC-014-6: t3"))
+      ;; Invalid timestamp returns empty string without error
+      (test-assert (equal (potato--format-countdown "not-a-date" base) "")
+                   "AC-014-6: invalid timestamp returns empty string")
+      (test-assert (= subproc-calls 0)
+                   "AC-014-6: countdown formatting must spawn 0 subprocesses, got %d" subproc-calls)))
+
+  ;; AC-014-investigate-we-can-show-token-usage-reim-7:
+  ;; TSV parsing clamps [0,100] and rejects malformed lines without error or state corruption.
+  (let ((ok (potato--parse-quota-tsv "93\t2026-12-23T03:24:38Z\t59\t2026-12-29T12:24:38Z")))
+    (test-assert (equal (plist-get ok :5h-pct) 93) "AC-014-7: 5h pct")
+    (test-assert (equal (plist-get ok :wk-pct) 59) "AC-014-7: wk pct"))
+  (let ((clamped (potato--parse-quota-tsv "150\t2026-12-23T03:24:38Z\t0\t2026-12-29T12:24:38Z")))
+    (test-assert (equal (plist-get clamped :5h-pct) 100) "AC-014-7: clamp >100 to 100")
+    (test-assert (equal (plist-get clamped :wk-pct) 0) "AC-014-7: 0 stays 0"))
+  (dolist (bad '("" "   " "bad" "93\t2026-12-23T03:24:38Z" "-5\t2026-12-23T03:24:38Z\t50\t2026-12-29T12:24:38Z"
+                 "abc\t2026-12-23T03:24:38Z\t50\t2026-12-29T12:24:38Z"
+                 "93\tbad-date\t50\t2026-12-29T12:24:38Z"))
+    (test-assert (null (potato--parse-quota-tsv bad))
+                 "AC-014-7: malformed TSV %S must return nil" bad))
+
+  ;; AC-014-investigate-we-can-show-token-usage-reim-3:
+  ;; potato--refresh-script does not invoke factory usage; potato-refresh spawns 0 extra sync subprocesses.
+  (let ((script (potato--refresh-script test-mock-repo t)))
+    (test-assert (not (string-match-p "\\busage\\b" script))
+                 "AC-014-3: potato--refresh-script must not invoke usage: %s" script))
+
+  ;; AC-014-investigate-we-can-show-token-usage-reim-4 & AC-014-investigate-we-can-show-token-usage-reim-5:
+  ;; Async fetch on dedicated handle, deduplication, TTL cache, invalidation, header badge & cache.
+  (let* ((potato-factory-executable test-mock-factory)
+         (state-file (expand-file-name "mock-status-quota.tsv" test-work-dir))
+         (usage-file (expand-file-name "mock-usage.tsv" test-work-dir))
+         (process-environment (append (list (concat "MOCK_STATE_FILE=" state-file)
+                                            (concat "MOCK_USAGE_FILE=" usage-file))
+                                      process-environment))
+         (sync-calls 0)
+         (quota-spawns 0))
+    (with-temp-file state-file
+      (insert "001-demo\tqueued\tyes\tagy\t0/3\tfactory/001-demo\t\t\t-\t3/3\t-\tDemo\t-\tfeat\t-\n"))
+    (with-temp-file usage-file
+      (insert "93\t2099-12-23T03:24:38Z\t59\t2099-12-29T12:24:38Z\n"))
+    (clrhash potato--pdir-cache)
+    (cl-letf* ((orig-call-process (symbol-function 'call-process))
+               (orig-make-process (symbol-function 'make-process))
+               ((symbol-function 'call-process)
+                (lambda (&rest args)
+                  (setq sync-calls (1+ sync-calls))
+                  (apply orig-call-process args)))
+               ((symbol-function 'make-process)
+                (lambda (&rest plist)
+                  (when (equal (plist-get plist :name) "potato-quota")
+                    (setq quota-spawns (1+ quota-spawns)))
+                  (apply orig-make-process plist))))
+      (potato-dashboard test-mock-repo)
+      (let ((dash-buf (current-buffer)))
+        (test-assert (= sync-calls 1) "AC-014-3: 1 sync call on dashboard open, got %d" sync-calls)
+        (test-assert (= quota-spawns 1) "AC-014-4: 1 async quota spawn on open, got %d" quota-spawns)
+        ;; Deduplicate while in flight
+        (when (process-live-p potato--quota-proc)
+          (potato--maybe-fetch-quota dash-buf t)
+          (test-assert (= quota-spawns 1) "AC-014-4: must deduplicate in-flight quota fetch"))
+        ;; Wait for quota process to finish
+        (let ((deadline (+ (float-time) 3.0)))
+          (while (and (process-live-p potato--quota-proc) (< (float-time) deadline))
+            (accept-process-output nil 0.05)))
+        (test-assert (equal (plist-get potato--quota :5h-pct) 93)
+                     "AC-014-4: quota populated asynchronously: %S" potato--quota)
+        ;; TTL cache hit: non-forced call within 120s must not spawn
+        (potato--maybe-fetch-quota dash-buf nil)
+        (test-assert (= quota-spawns 1) "AC-014-4: TTL cache must prevent refetch within 120s")
+        ;; Header badge rendered with ok face
+        (let ((hdr (potato--render-header-text 200)))
+          (test-assert (string-match-p "\\[5h:93% .* · wk:59%\\]" hdr)
+                       "AC-014-5: header must show quota badge, got: %s" hdr))
+        ;; Low quota face check
+        (let ((potato--quota '(:5h-pct 15 :5h-reset "2099-12-23T03:24:38Z"
+                               :wk-pct 40 :wk-reset "2099-12-29T12:24:38Z")))
+          (let ((badge (potato--format-quota-badge)))
+            (test-assert (eq (get-text-property 0 'face badge) 'potato-header-quota-low)
+                         "AC-014-5: low quota must use potato-header-quota-low face")))
+        ;; Absent quota omits badge cleanly
+        (let ((potato--quota nil))
+          (test-assert (equal (potato--format-quota-badge) "") "AC-014-5: nil quota -> empty badge")
+          (test-assert (not (string-match-p "5h:" (potato--render-header-text 200)))
+                       "AC-014-5: header omits badge when quota is nil"))
+        ;; Header cache invalidates when quota values change
+        (let ((h1 (potato--header-text)))
+          (setq potato--quota '(:5h-pct 42 :5h-reset "2099-12-23T03:24:38Z"
+                                :wk-pct 59 :wk-reset "2099-12-29T12:24:38Z"))
+          (let ((h2 (potato--header-text)))
+            (test-assert (not (equal h1 h2))
+                         "AC-014-5: header cache must invalidate when quota changes")))
+        ;; Malformed TSV response must NOT corrupt existing potato--quota (AC-014-7)
+        (with-temp-file usage-file
+          (insert "corrupted-line-without-tabs\n"))
+        (potato--invalidate-quota dash-buf)
+        (potato--maybe-fetch-quota dash-buf t)
+        (let ((deadline (+ (float-time) 3.0)))
+          (while (and (process-live-p potato--quota-proc) (< (float-time) deadline))
+            (accept-process-output nil 0.05)))
+        (test-assert (equal (plist-get potato--quota :5h-pct) 42)
+                     "AC-014-7: malformed TSV must not corrupt existing quota: %S" potato--quota)
+        ;; Interactive manual refresh invalidates TTL and triggers async quota fetch (still 1 sync call)
+        (setq sync-calls 0)
+        (let ((prev-spawns quota-spawns))
+          (call-interactively #'potato-refresh)
+          (test-assert (= sync-calls 1) "AC-014-3: interactive potato-refresh uses 1 sync call")
+          (test-assert (= quota-spawns (1+ prev-spawns))
+                       "AC-014-4: interactive potato-refresh invalidates TTL and refetches quota"))
+        (let ((deadline (+ (float-time) 3.0)))
+          (while (and (process-live-p potato--quota-proc) (< (float-time) deadline))
+            (accept-process-output nil 0.05)))
+        (kill-buffer dash-buf))))
+  (princ "PASS AC-014-investigate-we-can-show-token-usage-reim-3..8 (async quota, TTL, badge, countdown, invariants)\n"))
+
 (test-ac-1-english-ui)
 (test-ac-2-and-3-batching-and-runtime-efficiency)
 (test-ac-4-auto-focus-created-tickets)
@@ -1358,6 +1535,7 @@ cat > "$work/run-tests.el" <<'EOF'
 (test-ac-14-edit-and-rerun-history)
 (test-ac-012-state-sections-and-tab-nav)
 (test-ac-013-no-batch-desktop-notifications)
+(test-ac-014-quota-and-countdown)
 (princ "ALL DASHBOARD TESTS PASSED\n")
 EOF
 
@@ -1368,4 +1546,73 @@ TEST_MOCK_FACTORY="$mock_factory" \
 TEST_WORK_DIR="$work" \
   emacs -Q --batch -L "$work/potato" -l "$work/run-tests.el"
 
-echo "[dashboard-test] 5/5 Done — OK"
+# ---------------------------------------------------------------------------
+# AC-014-investigate-we-can-show-token-usage-reim-1 & AC-014-investigate-we-can-show-token-usage-reim-2:
+# Test `factory usage --tsv` CLI behavior with mocked `agy` binary.
+# ---------------------------------------------------------------------------
+echo "[dashboard-test] 5/5 Testing factory usage --tsv (AC-014-1 & AC-014-2)..."
+fake_bin="$work/fake-bin"
+mkdir -p "$fake_bin"
+cat > "$fake_bin/agy" <<'FAKEAGY'
+#!/usr/bin/env bash
+case "${FAKE_AGY_MODE:-ok}" in
+  ok)
+    cat <<'JSON'
+{"command":{"name":"usage","data":{"groups":[
+  {"name":"Gemini Models","buckets":[
+    {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.586,"reset_time":"2026-12-29T12:24:38Z"},
+    {"id":"gemini-5h","window":"5h","remaining_fraction":0.934,"reset_time":"2026-12-23T03:24:38Z"}
+  ]},
+  {"name":"Claude and GPT models","buckets":[
+    {"id":"3p-weekly","window":"weekly","remaining_fraction":1.2,"reset_time":"2026-12-29T21:02:31Z"},
+    {"id":"3p-5h","window":"5h","remaining_fraction":-0.1,"reset_time":"2026-12-23T02:02:31Z"}
+  ]}
+]}}}
+JSON
+    ;;
+  badjson)
+    printf '{not valid json\n'
+    ;;
+  fail)
+    exit 1
+    ;;
+esac
+FAKEAGY
+chmod +x "$fake_bin/agy"
+
+# AC-014-1: gemini family
+out_gem="$(PATH="$fake_bin:$PATH" POTATO_USAGE_FAMILY=gemini "$work/potato/factory" -C "$repo" usage --tsv --agent agy)"
+[[ "$out_gem" == $'93\t2026-12-23T03:24:38Z\t59\t2026-12-29T12:24:38Z' ]] || {
+  echo "FAIL [AC-014-investigate-we-can-show-token-usage-reim-1]: unexpected gemini TSV: $out_gem"
+  exit 1
+}
+
+# AC-014-1 & AC-014-7: 3p family with clamped fractions (-0.1 -> 0, 1.2 -> 100)
+out_3p="$(PATH="$fake_bin:$PATH" POTATO_USAGE_FAMILY=3p "$work/potato/factory" -C "$repo" usage --tsv --agent agy)"
+[[ "$out_3p" == $'0\t2026-12-23T02:02:31Z\t100\t2026-12-29T21:02:31Z' ]] || {
+  echo "FAIL [AC-014-investigate-we-can-show-token-usage-reim-1]: unexpected 3p TSV: $out_3p"
+  exit 1
+}
+
+# AC-014-2: non-agy agent -> exit 0, empty stdout
+out_non_agy="$(PATH="$fake_bin:$PATH" "$work/potato/factory" -C "$repo" usage --tsv --agent claude)"
+[[ -z "$out_non_agy" ]] || {
+  echo "FAIL [AC-014-investigate-we-can-show-token-usage-reim-2]: non-agy must emit empty stdout, got: $out_non_agy"
+  exit 1
+}
+
+# AC-014-2: malformed JSON -> exit 0, empty stdout
+out_bad="$(PATH="$fake_bin:$PATH" FAKE_AGY_MODE=badjson "$work/potato/factory" -C "$repo" usage --tsv --agent agy)"
+[[ -z "$out_bad" ]] || {
+  echo "FAIL [AC-014-investigate-we-can-show-token-usage-reim-2]: bad JSON must emit empty stdout, got: $out_bad"
+  exit 1
+}
+
+# AC-014-2: agy exits non-zero -> exit 0, empty stdout
+out_fail="$(PATH="$fake_bin:$PATH" FAKE_AGY_MODE=fail "$work/potato/factory" -C "$repo" usage --tsv --agent agy)"
+[[ -z "$out_fail" ]] || {
+  echo "FAIL [AC-014-investigate-we-can-show-token-usage-reim-2]: failing agy must emit empty stdout, got: $out_fail"
+  exit 1
+}
+
+echo "[dashboard-test] Done — OK"
