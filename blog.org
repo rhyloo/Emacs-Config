@@ -2384,6 +2384,25 @@ first entry of agents.conf.  Switch it with `potato-set-agent'."
                  (string :tag "Adapter name"))
   :group 'potato)
 
+(defconst potato--effort-levels
+  '("auto" "low" "medium" "high" "xhigh" "max")
+  "Supported reasoning effort levels for `potato-effort'.")
+
+(defcustom potato-effort nil
+  "Reasoning effort override passed to `factory' via POTATO_EFFORT.
+When nil or \"auto\", read-only planning calls (refine, draft, learn)
+use low effort while run and mission use default/high effort.
+Switch it with `potato-cycle-effort' or `potato-set-effort'."
+  :type '(choice (const :tag "Auto (low for planning, default for run)" nil)
+                 (const :tag "Auto" "auto")
+                 (const :tag "None" "none")
+                 (const :tag "Low" "low")
+                 (const :tag "Medium" "medium")
+                 (const :tag "High" "high")
+                 (const :tag "XHigh" "xhigh")
+                 (const :tag "Max" "max"))
+  :group 'potato)
+
 (defcustom potato-refresh-interval 5
   "Seconds between automatic dashboard refreshes while any ticket is running."
   :type 'number
@@ -2491,6 +2510,9 @@ resume command of the ticket's agent from profiles.conf."
 (defvar-local potato--agent-label nil
   "Agent shown in the dashboard header.")
 
+(defvar-local potato--effort-label nil
+  "Cached reasoning effort shown in the dashboard header.")
+
 (defvar-local potato--gate-approved t
   "Non-nil if the repository verification gate is approved.")
 
@@ -2526,7 +2548,7 @@ same folder basename already points to a different repository."
   "Active ticket filter: `active', `review', kind, or `all'.")
 
 (defconst potato--key-hint
-  "i misión  p spike  n feat  b fix  SPC avanzar  L aprender  / filtrar  ? todo"
+  "i misión  p spike  n feat  b fix  SPC avanzar  W effort  L aprender  / filtrar  ? todo"
   "One-line key hint shown in the dashboard header.")
 
 ;;; Helpers
@@ -2561,10 +2583,13 @@ Runs it through bash when the file lost its executable bit (copied installs)."
       (append (list "bash" exe) args))))
 
 (defun potato--process-environment ()
-  "Return `process-environment' with POTATO_AGENT set from `potato-agent'."
-  (if (and potato-agent (not (string-empty-p potato-agent)))
-      (cons (concat "POTATO_AGENT=" potato-agent) process-environment)
-    process-environment))
+  "Return `process-environment' with POTATO_AGENT and POTATO_EFFORT."
+  (let ((env process-environment))
+    (when (and potato-agent (not (string-empty-p potato-agent)))
+      (setq env (cons (concat "POTATO_AGENT=" potato-agent) env)))
+    (when (and potato-effort (not (string-empty-p potato-effort)))
+      (setq env (cons (concat "POTATO_EFFORT=" potato-effort) env)))
+    env))
 
 (defun potato--call-sync (root &rest args)
   "Run `factory' synchronously with ARGS (in ROOT if non-nil) and return stdout."
@@ -2706,13 +2731,15 @@ Each plist has :id :state :approved :agent :attempts :branch :session-id
   "Return compact propertized status counters for the dashboard header."
   (let ((run 0) (ready 0) (inv 0) (queued 0) (fail 0) (done 0) parts)
     (dolist (it potato--items)
-      (pcase (plist-get it :state)
-        ("running" (setq run (1+ run)))
-        ((or "ready" "resolved") (setq ready (1+ ready)))
-        ("investigating" (setq inv (1+ inv)))
-        ("queued" (setq queued (1+ queued)))
-        ((or "gate-failed" "conflict") (setq fail (1+ fail)))
-        ((or "merged" "closed") (setq done (1+ done)))))
+      (if (potato--active-op (plist-get it :id))
+          (setq run (1+ run))
+        (pcase (plist-get it :state)
+          ("running" (setq run (1+ run)))
+          ((or "ready" "resolved") (setq ready (1+ ready)))
+          ("investigating" (setq inv (1+ inv)))
+          ("queued" (setq queued (1+ queued)))
+          ((or "gate-failed" "conflict") (setq fail (1+ fail)))
+          ((or "merged" "closed") (setq done (1+ done))))))
     (when (> run 0)    (push (propertize (format "%d run" run) 'face 'potato-state-running) parts))
     (when (> ready 0)  (push (propertize (format "%d listo" ready) 'face 'potato-state-ready) parts))
     (when (> fail 0)   (push (propertize (format "%d fallo" fail) 'face 'potato-state-gate-failed) parts))
@@ -2724,15 +2751,25 @@ Each plist has :id :state :approved :agent :attempts :branch :session-id
             parts))
     (if parts (concat (string-join (nreverse parts) " · ") "  ") "")))
 
+(defun potato--display-effort ()
+  "Return the active reasoning effort label without spawning subprocesses."
+  (or (and potato-effort (not (string-empty-p potato-effort)) potato-effort)
+      potato--effort-label
+      (let ((env (getenv "POTATO_EFFORT")))
+        (and env (not (string-empty-p env)) env))
+      "auto"))
+
 (defun potato--header-text ()
-  "Return the one-line header with repo info, status counts, filter and keys."
+  "Return the one-line header with repo info, effort, counts, filter and keys."
   (let* ((repo (propertize (concat (or potato--repo-label "") "  ") 'face 'bold))
+         (eff (propertize (format "[effort:%s]  " (potato--display-effort))
+                          'face 'font-lock-type-face))
          (counts (potato--summary-badges))
          (flt (if (eq potato--filter 'active) ""
                 (propertize (format "[filtro:%s]  " potato--filter) 'face 'font-lock-keyword-face)))
          (warn (concat (if potato--no-commits "[SIN COMMITS: haz commit primero]  " "")
                        (if potato--gate-approved "" "[GATE SIN APROBAR: e ver, G aprobar]  ")))
-         (txt (concat repo counts flt
+         (txt (concat repo eff counts flt
                       (propertize warn 'face 'warning)
                       (propertize potato--key-hint 'face 'font-lock-comment-face)))
          (width (max 10 (1- (window-width)))))
@@ -2808,7 +2845,8 @@ it is only marked stale and refreshed once it becomes visible again."
 (defun potato--apply-refresh (buf raw)
   "Update dashboard BUF from RAW background output; redraw only on change."
   (with-current-buffer buf
-    (unless (equal raw potato--last-raw)
+    (when (or (not (equal raw potato--last-raw))
+              (potato--any-active-ticket-process-p potato--root))
       (setq potato--last-raw raw)
       (let* ((parts (split-string raw "@@POTATO@@\n"))
              (items (potato-parse-status (nth 0 parts)))
@@ -2836,11 +2874,24 @@ the columns in GUI and terminal frames.  The header line holds only one
 truncated line of key hints."
   (setq-local potato--agent-label
               (and potato--root (potato--current-agent potato--root)))
+  (setq-local potato--effort-label
+              (potato--current-effort potato--root))
   (potato--apply-repo-info
    (and potato--root
         (ignore-errors
           (split-string (string-trim (potato--call-sync potato--root "repo-info"))
                         "\t")))))
+
+(defun potato--current-effort (&optional root)
+  "Return the effort level resolved for ROOT (honors `potato-effort')."
+  (or (and potato-effort (not (string-empty-p potato-effort)) potato-effort)
+      (let ((env (getenv "POTATO_EFFORT")))
+        (and env (not (string-empty-p env)) env))
+      (and root
+           (ignore-errors
+             (let ((s (string-trim (potato--call-sync root "effort" "--plain"))))
+               (unless (string-empty-p s) s))))
+      "auto"))
 
 (defun potato--current-agent (&optional root)
   "Return the agent the factory resolves for ROOT (honors `potato-agent')."
@@ -2873,6 +2924,40 @@ With PERSIST (asked interactively), also save agent=AGENT in
   (potato--refresh-if-live)
   (message "potato: agent is now %s%s" agent (if persist " (saved)" "")))
 
+;;;###autoload
+(defun potato-set-effort (level &optional persist)
+  "Set reasoning effort LEVEL for subsequent factory calls.
+With PERSIST (asked interactively), also save effort=LEVEL in
+~/.config/potato/config so new Emacs sessions and the CLI use it."
+  (interactive
+   (let* ((cur (potato--display-effort))
+          (lvl (completing-read (format "Effort (current %s): " cur)
+                                potato--effort-levels nil t nil nil cur)))
+     (list lvl (y-or-n-p (format "Also save effort=%s in ~/.config/potato/config? " lvl)))))
+  (setq potato-effort level)
+  (when persist
+    (potato--call-sync nil "set-effort" level))
+  (dolist (buf (buffer-list))
+    (when (and (buffer-live-p buf)
+               (eq (buffer-local-value 'major-mode buf) 'potato-mode))
+      (with-current-buffer buf
+        (setq-local potato--effort-label level)
+        (force-mode-line-update))))
+  (message "potato: effort is now %s%s" level (if persist " (saved)" "")))
+
+;;;###autoload
+(defun potato-cycle-effort (&optional prompt)
+  "Cycle reasoning effort through `potato--effort-levels'.
+With prefix argument PROMPT, prompt with `potato-set-effort' instead."
+  (interactive "P")
+  (if prompt
+      (call-interactively #'potato-set-effort)
+    (let* ((cur (potato--display-effort))
+           (pos (or (seq-position potato--effort-levels cur) -1))
+           (next (nth (mod (1+ pos) (length potato--effort-levels))
+                      potato--effort-levels)))
+      (potato-set-effort next nil))))
+
 (defun potato--fit-row (row)
   "Truncate each cell of vector ROW to its column width in tabulated-list-format.
 Keeps text properties (faces); the last column is left untouched."
@@ -2891,32 +2976,73 @@ Keeps text properties (faces); the last column is left untouched."
     (setq potato--items items)
     (potato--entries-from-items items)))
 
+(defun potato--op-phase-label (op &optional kind)
+  "Return the dashboard Fase label for an active ticket operation OP.
+Optional KIND disambiguates mission runs."
+  (pcase op
+    ((or "refine" "draft") "refining...")
+    ("run" (if (equal kind "mission") "sondeando..." "ejecutando"))
+    ("review" "revisando...")
+    ("merge" "merging...")
+    ("pr" "creating PR")
+    ("pr-sync" "pr-sync...")
+    ("learn" "learning...")
+    ("mutate" "mutating...")
+    ("verify-runtime" "verifying...")
+    ("delete" "deleting...")
+    (_ (format "%s..." op))))
+
+(defun potato--live-progress (item active-op)
+  "Return live progress text for ITEM while ACTIVE-OP is running."
+  (let* ((id (plist-get item :id))
+         (pdir (or potato--pdir
+                   (and potato--root
+                        (gethash (file-name-as-directory (expand-file-name potato--root))
+                                 potato--pdir-cache))))
+         (ev-file (and pdir id (expand-file-name (format "state/%s.last_event" id) pdir)))
+         (ev (when (and ev-file (file-readable-p ev-file))
+               (with-temp-buffer
+                 (insert-file-contents ev-file nil 0 256)
+                 (let ((line (car (split-string (buffer-string) "[\r\n]+" t))))
+                   (and line (string-trim line))))))
+         (prog (or (plist-get item :progress) "")))
+    (cond
+     ((and ev (not (string-empty-p ev))) ev)
+     ((and (not (string-empty-p prog))
+           (not (string-match-p "\\`[0-9]+/[0-9]+\\'" prog)))
+      prog)
+     (t (format "%s..." active-op)))))
+
 (defun potato--phase-cell (item)
   "Return the propertized Fase cell for status ITEM."
   (let ((kind (or (plist-get item :kind) "feat"))
         (state (plist-get item :state))
-        (appr (or (plist-get item :approved) "no")))
-    (pcase state
-      ("running"
-       (propertize (if (equal kind "mission") "sondeando" "ejecutando")
-                   'face 'potato-state-running))
-      ("merged" (propertize "fusionado" 'face 'potato-state-merged))
-      ("closed" (propertize "cerrado" 'face 'potato-state-closed))
-      ("conflict" (propertize "conflicto" 'face 'potato-state-conflict))
-      ("gate-failed" (propertize "falló gate" 'face 'potato-state-gate-failed))
-      ("investigating" (propertize "investigando" 'face 'potato-state-investigating))
-      ("resolved" (propertize "resuelta" 'face 'potato-state-resolved))
-      ("ready"
-       (propertize (if (equal kind "spike") "experimento" "listo")
-                   'face 'potato-state-ready))
-      ("queued"
-       (cond
-        ((equal kind "mission") (propertize "nueva" 'face 'potato-state-queued))
-        ((equal kind "spike") (propertize "borrador" 'face 'potato-state-queued))
-        ((equal appr "unrefined") (propertize "borrador" 'face 'potato-state-queued))
-        ((equal appr "yes") (propertize "aprobado" 'face 'potato-approved-yes))
-        (t (propertize "por aprobar" 'face 'potato-approved-no))))
-      (_ (propertize (or state "?") 'face (potato--state-face state))))))
+        (appr (or (plist-get item :approved) "no"))
+        (active-op (potato--active-op (plist-get item :id))))
+    (if active-op
+        (propertize (potato--op-phase-label active-op kind)
+                    'face 'potato-state-running)
+      (pcase state
+        ("running"
+         (propertize (if (equal kind "mission") "sondeando" "ejecutando")
+                     'face 'potato-state-running))
+        ("merged" (propertize "fusionado" 'face 'potato-state-merged))
+        ("closed" (propertize "cerrado" 'face 'potato-state-closed))
+        ("conflict" (propertize "conflicto" 'face 'potato-state-conflict))
+        ("gate-failed" (propertize "falló gate" 'face 'potato-state-gate-failed))
+        ("investigating" (propertize "investigando" 'face 'potato-state-investigating))
+        ("resolved" (propertize "resuelta" 'face 'potato-state-resolved))
+        ("ready"
+         (propertize (if (equal kind "spike") "experimento" "listo")
+                     'face 'potato-state-ready))
+        ("queued"
+         (cond
+          ((equal kind "mission") (propertize "nueva" 'face 'potato-state-queued))
+          ((equal kind "spike") (propertize "borrador" 'face 'potato-state-queued))
+          ((equal appr "unrefined") (propertize "borrador" 'face 'potato-state-queued))
+          ((equal appr "yes") (propertize "aprobado" 'face 'potato-approved-yes))
+          (t (propertize "por aprobar" 'face 'potato-approved-no))))
+        (_ (propertize (or state "?") 'face (potato--state-face state)))))))
 
 (defun potato--check-cell (item)
   "Return the propertized Check cell for status ITEM."
@@ -2926,8 +3052,12 @@ Keeps text properties (faces); the last column is left untouched."
         (try (or (plist-get item :try) "-"))
         (prog (or (plist-get item :progress) ""))
         (pr (or (plist-get item :pr) "-"))
-        (att (or (plist-get item :attempts) "")))
+        (att (or (plist-get item :attempts) ""))
+        (active-op (potato--active-op (plist-get item :id))))
     (cond
+     (active-op
+      (propertize (potato--live-progress item active-op)
+                  'face 'font-lock-constant-face))
      ((equal state "running")
       (propertize (if (string-empty-p prog) "en curso..." prog)
                   'face 'font-lock-constant-face))
@@ -2968,29 +3098,32 @@ Keeps text properties (faces); the last column is left untouched."
         (state (plist-get item :state))
         (appr (or (plist-get item :approved) "no"))
         (try (or (plist-get item :try) "-"))
-        (pr-mode (equal potato--delivery "pr")))
-    (pcase state
-      ("running" (propertize "f seguir log" 'face 'font-lock-constant-face))
-      ("merged" (propertize "d ver diff" 'face 'shadow))
-      ("closed" (propertize "RET leer informe" 'face 'shadow))
-      ("conflict" (propertize "r resolver conflicto" 'face 'warning))
-      ("gate-failed" (propertize "l log · L aprender · r" 'face 'warning))
-      ("investigating" (propertize "r sondear · P prom." 'face 'potato-state-investigating))
-      ("resolved" (propertize "P promover · C cerrar" 'face 'success))
-      ("ready"
-       (cond
-        ((equal kind "spike") (propertize "t probar · P prom. · m" 'face 'success))
-        ((equal try "need") (propertize "t probar" 'face 'warning))
-        (pr-mode (propertize "m crear PR" 'face 'success))
-        (t (propertize "m fusionar" 'face 'success))))
-      ("queued"
-       (cond
-        ((equal kind "mission") (propertize "r investigar" 'face 'potato-kind-mission))
-        ((equal kind "spike") (propertize "r ejecutar" 'face 'potato-kind-spike))
-        ((equal appr "unrefined") (propertize "c refinar" 'face 'default))
-        ((not (equal appr "yes")) (propertize "a aprobar" 'face 'warning))
-        (t (propertize "r ejecutar" 'face 'success))))
-      (_ (propertize "RET abrir" 'face 'shadow)))))
+        (pr-mode (equal potato--delivery "pr"))
+        (active-op (potato--active-op (plist-get item :id))))
+    (if active-op
+        (propertize "f seguir log" 'face 'font-lock-constant-face)
+      (pcase state
+        ("running" (propertize "f seguir log" 'face 'font-lock-constant-face))
+        ("merged" (propertize "d ver diff" 'face 'shadow))
+        ("closed" (propertize "RET leer informe" 'face 'shadow))
+        ("conflict" (propertize "r resolver conflicto" 'face 'warning))
+        ("gate-failed" (propertize "l log · L aprender · r" 'face 'warning))
+        ("investigating" (propertize "r sondear · P prom." 'face 'potato-state-investigating))
+        ("resolved" (propertize "P promover · C cerrar" 'face 'success))
+        ("ready"
+         (cond
+          ((equal kind "spike") (propertize "t probar · P prom. · m" 'face 'success))
+          ((equal try "need") (propertize "t probar" 'face 'warning))
+          (pr-mode (propertize "m crear PR" 'face 'success))
+          (t (propertize "m fusionar" 'face 'success))))
+        ("queued"
+         (cond
+          ((equal kind "mission") (propertize "r investigar" 'face 'potato-kind-mission))
+          ((equal kind "spike") (propertize "r ejecutar" 'face 'potato-kind-spike))
+          ((equal appr "unrefined") (propertize "c refinar" 'face 'default))
+          ((not (equal appr "yes")) (propertize "a aprobar" 'face 'warning))
+          (t (propertize "r ejecutar" 'face 'success))))
+        (_ (propertize "RET abrir" 'face 'shadow))))))
 
 (defun potato--entries-from-items (items)
   "Build 5-column `tabulated-list-entries' from parsed status ITEMS."
@@ -3078,9 +3211,11 @@ or when no agent is configured."
     (setq potato--timer nil)))
 
 (defun potato--sync-timer ()
-  "Ensure auto-refresh timer runs iff at least one ticket is in state running."
-  (let ((any-running (seq-some (lambda (it) (equal (plist-get it :state) "running"))
-                               potato--items)))
+  "Ensure auto-refresh timer runs while any ticket or async ticket op runs."
+  (let ((any-running
+         (or (seq-some (lambda (it) (equal (plist-get it :state) "running"))
+                       potato--items)
+             (potato--any-active-ticket-process-p potato--root))))
     (cond
      ((and any-running (not (timerp potato--timer)))
       (let ((buf (current-buffer)))
@@ -3106,10 +3241,43 @@ or when no agent is configured."
 
 (defun potato--ticket-process (root id)
   "Return the live factory process working on ticket ID in ROOT, or nil."
-  (let ((key (cons (file-name-as-directory (expand-file-name root)) id)))
-    (seq-find (lambda (p) (and (process-live-p p)
-                               (equal (process-get p 'potato-ticket) key)))
-              (process-list))))
+  (when (and root id)
+    (let ((key (cons (file-name-as-directory (expand-file-name root)) id)))
+      (seq-find (lambda (p) (and (process-live-p p)
+                                 (equal (process-get p 'potato-ticket) key)))
+                (process-list)))))
+
+(defun potato--active-op (id)
+  "Return the active `potato--ticket-ops' operation string for ticket ID."
+  (when-let* ((proc (and potato--root id (potato--ticket-process potato--root id))))
+    (process-get proc 'potato-op)))
+
+(defun potato--any-active-ticket-process-p (root)
+  "Return non-nil if any ticket-scoped factory process is live for ROOT."
+  (when root
+    (let ((prefix (file-name-as-directory (expand-file-name root))))
+      (seq-some (lambda (p)
+                  (and (process-live-p p)
+                       (let ((tk (process-get p 'potato-ticket)))
+                         (and (consp tk) (equal (car tk) prefix)))))
+                (process-list)))))
+
+(defun potato--redraw-dashboards (&optional root)
+  "Redraw live potato dashboard buffers for ROOT (or all) immediately."
+  (let ((target (and root (file-name-as-directory (expand-file-name root)))))
+    (dolist (buf (buffer-list))
+      (when (and (buffer-live-p buf)
+                 (eq (buffer-local-value 'major-mode buf) 'potato-mode))
+        (with-current-buffer buf
+          (when (or (null target)
+                    (and potato--root
+                         (equal (file-name-as-directory (expand-file-name potato--root))
+                                target)))
+            (setq potato--last-raw nil)
+            (setq tabulated-list-entries (potato--entries-from-items potato--items))
+            (potato--print-keeping-position)
+            (potato--sync-timer)
+            (force-mode-line-update)))))))
 
 (defun potato--last-line (out)
   "Return the last non-empty line of OUT, or a placeholder."
@@ -3149,6 +3317,7 @@ string (or 0 args if ON-SUCCESS takes none) when exit status is 0."
                (out (when (buffer-live-p proc-buf)
                       (with-current-buffer proc-buf
                         (string-trim (buffer-string))))))
+           (when tid (potato--redraw-dashboards root))
            (potato--refresh-if-live)
            (potato--notify-done root tid op rc label out)
            (when tid (potato--panel-update tid))
@@ -3159,7 +3328,9 @@ string (or 0 args if ON-SUCCESS takes none) when exit status is 0."
     (when tid
       (process-put proc 'potato-ticket
                    (cons (file-name-as-directory (expand-file-name root)) tid))
-      (process-put proc 'potato-op op))
+      (process-put proc 'potato-op op)
+      (potato--redraw-dashboards root)
+      (run-with-timer 0.5 nil #'potato--refresh-if-live))
     proc))
 
 (defun potato--open-last-path (output)
@@ -3335,13 +3506,18 @@ make the buffer read-only."
   "Return the log file to show for ticket ID in ROOT, or nil."
   (let* ((pdir (potato--potato-dir root))
          (run-log (expand-file-name (format "logs/%s.log" id) pdir))
+         (refine-stream (expand-file-name (format "logs/%s-refine.stream.log" id) pdir))
          (refine-log (expand-file-name (format "logs/%s-refine.log" id) pdir))
-         (proc (potato--ticket-process root id)))
+         (proc (potato--ticket-process root id))
+         (refine-stream-ready
+          (and (file-exists-p refine-stream)
+               (> (or (file-attribute-size (file-attributes refine-stream)) 0) 0))))
     (cond
-     ((and proc (equal (process-get proc 'potato-op) "refine")
-           (file-exists-p refine-log))
-      refine-log)
+     ((and proc (equal (process-get proc 'potato-op) "refine"))
+      (cond (refine-stream-ready refine-stream)
+            ((file-exists-p refine-log) refine-log)))
      ((file-exists-p run-log) run-log)
+     (refine-stream-ready refine-stream)
      ((file-exists-p refine-log) refine-log))))
 
 (defun potato--log-buffer (file)
@@ -3905,7 +4081,7 @@ alone would leave window points at the top of the buffer."
          (appr (or (plist-get item :approved) "no"))
          (try (or (plist-get item :try) "-")))
     (cond
-     ((equal state "running") (potato-follow-log))
+     ((or (equal state "running") (potato--active-op id)) (potato-follow-log))
      ((equal state "merged") (potato-open-diff))
      ((equal state "closed") (potato-open-ticket id))
      ((equal kind "mission")
@@ -4471,6 +4647,7 @@ With prefix argument BROWSE, open the rules.d directory in dired instead."
       ("D" "Proponer/mejorar gate con agente" potato-gate-draft)
       ("G" "Alternar aprobación del gate" potato-toggle-approve-gate)
       ("w" "Cambiar agente" potato-set-agent)
+      ("W" "Ciclar/elegir esfuerzo (effort)" potato-cycle-effort)
       ("o" "Cambiar repositorio" potato-switch-repo)
       ("I" "Init proyecto nuevo" potato-init-project)
       ("A" "Adoptar repo existente" potato-adopt-repo)
@@ -4541,6 +4718,7 @@ With prefix argument BROWSE, open the rules.d directory in dired instead."
     (define-key map (kbd "I") #'potato-init-project)
     (define-key map (kbd "A") #'potato-adopt-repo)
     (define-key map (kbd "w") #'potato-set-agent)
+    (define-key map (kbd "W") #'potato-cycle-effort)
     (define-key map (kbd "k") #'potato-delete-ticket)
     (define-key map (kbd "t") #'potato-try-ticket)
     (define-key map (kbd "T") #'potato-browse-worktree)
@@ -5097,6 +5275,33 @@ get_default_agent() {
   printf '%s\n' "${r%%$'\t'*}"
 }
 
+# Effort precedence: env POTATO_EFFORT > repo default_effort > user config effort= > auto.
+validate_effort() {
+  case "$1" in
+    auto|none|low|medium|high|xhigh|max) return 0 ;;
+    ,*) die "Invalid effort '$1' (expected: auto, none, low, medium, high, xhigh, max)" ;;
+  esac
+}
+
+resolve_effort() {
+  if [[ -n "${POTATO_EFFORT:-}" ]]; then printf '%s\tenv POTATO_EFFORT\n' "$POTATO_EFFORT"; return 0; fi
+  local repo_eff=""
+  if [[ -n "${POTATO_DIR:-}" && -f "$POTATO_DIR/config" ]]; then
+    repo_eff="$(kv_get "$POTATO_DIR/config" default_effort "")"
+  fi
+  if [[ -n "$repo_eff" ]]; then printf '%s\trepo config\n' "$repo_eff"; return 0; fi
+  local user_eff
+  user_eff="$(kv_get "$POTATO_USER_DIR/config" effort "")"
+  if [[ -n "$user_eff" ]]; then printf '%s\tuser config (%s)\n' "$user_eff" "$POTATO_USER_DIR/config"; return 0; fi
+  printf 'auto\tdefault\n'
+}
+
+get_default_effort() {
+  local r
+  r="$(resolve_effort)"
+  printf '%s\n' "${r%%$'\t'*}"
+}
+
 # Per-agent profile table: name | integration | skills_dir | resume | renderer
 profiles_files() {
   local f
@@ -5495,6 +5700,7 @@ cmd_gate_draft() {
     export ATTEMPT="1"
     export SESSION_ID="$session_id"
     export MODE="gate-draft"
+    export POTATO_EFFORT="$(get_default_effort)"
     export FACTORY_HOME="$FACTORY_HOME"
     export POTATO_DIR="$POTATO_DIR"
     bash -c "$agent_cmd" < "$prompt_file"
@@ -6041,6 +6247,7 @@ run_mission() {
     export ATTEMPT="1"
     export SESSION_ID="$session_id"
     export MODE="mission"
+    export POTATO_EFFORT="$(get_default_effort)"
     export FACTORY_HOME="$FACTORY_HOME"
     export POTATO_DIR="$POTATO_DIR"
     bash -c "$run_cmd" < "$prompt_file"
@@ -6160,15 +6367,20 @@ cmd_close() {
 
 cmd_refine() {
   require_repo
-  [[ $# -ge 1 ]] || die "Usage: factory refine <ticket> [--agent X]"
+  [[ $# -ge 1 ]] || die "Usage: factory refine <ticket> [--agent X] [--effort L]"
   local ticket_ref="$1"
   shift
-  local agent=""
+  local agent="" effort=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --agent|-a)
         [[ $# -ge 2 ]] || die "Missing agent name after $1"
         agent="$2"
+        shift 2
+        ;;
+      --effort|-e)
+        [[ $# -ge 2 ]] || die "Missing effort level after $1"
+        effort="$2"
         shift 2
         ;;
       ,*)
@@ -6177,24 +6389,25 @@ cmd_refine() {
     esac
   done
   [[ -n "$agent" ]] || agent="$(get_default_agent)"
+  [[ -n "$effort" ]] || effort="$(get_default_effort)"
+  validate_effort "$effort"
   local agent_cmd
   agent_cmd="$(get_agent_cmd "$agent")" || die "Unknown adapter in agents.conf: $agent"
 
-  local ticket_file id prompt_file out_file session_id
+  local ticket_file id prompt_file session_id
   ticket_file="$(resolve_ticket_file "$ticket_ref")"
   id="$(ticket_id_from_file "$ticket_file")"
   prompt_file="$PROMPT_DIR/${id}-refine-${agent}.txt"
-  out_file="$(mktemp "$PROMPT_DIR/.refine.XXXXXX")"
   session_id="$(gen_uuid)"
 
   {
     printf 'You are in READ-ONLY planning mode. Do NOT create, edit, or delete any files.\n'
     printf 'Analyze the ticket Task, optional My criteria, and the repository structure below.\n'
-    printf 'Write concrete, tangible, testable acceptance criteria IN ENGLISH as Org-mode checklist items (- [ ] ...):\n'
+    printf 'Write at most 5-7 short, concrete, testable acceptance criteria IN ENGLISH as Org-mode checklist items (- [ ] ...), keeping each criterion concise (1-2 lines max, no essays or verbose explanations):\n'
     printf -- '- Preserve any existing [AC-...] criterion IDs from * My criteria, and give every [added] criterion a stable ID [AC-<ticket>-<n>].\n'
     printf -- '- For EVERY item in * My criteria: rewrite it so it is concrete and testable, keeping the original text right next to it as: - [ ] [AC-...] <rewritten>  (from: "<original>")\n'
-    printf -- '- Add any important criteria the author missed (edge cases, tests, error handling, gate pass), tagged at the end with [added]: - [ ] [AC-...] <criterion> [added]\n'
-    printf -- '- If the repo uses property-based testing (hypothesis, fast-check, proptest) or has algorithmic/parser/math logic, include 1-2 invariant properties (not only fixed examples).\n'
+    printf -- '- Add only the most important missing criteria (edge cases, tests, error handling, gate pass) within the 5-7 total item limit, tagged at the end with [added]: - [ ] [AC-...] <criterion> [added]\n'
+    printf -- '- If the repo uses property-based testing (hypothesis, fast-check, proptest) or has algorithmic/parser/math logic, include 1-2 concise invariant properties within the 5-7 item budget.\n'
     printf -- '- Output ONLY the checklist lines (- [ ] ...), with no preamble, headings, or code fences.\n\n'
     local feat story
     feat="$(extract_org_prop "$ticket_file" FEATURE)"
@@ -6218,20 +6431,25 @@ cmd_refine() {
 
   acquire_ticket_lock "$id" "refine"
   local run_cmd="$agent_cmd" renderer oneshot
+  renderer="$(agent_profile "$agent" renderer)"
   oneshot="$(agent_profile "$agent" oneshot)"
-  if [[ -n "$oneshot" && "$oneshot" != "-" ]]; then
+  if [[ "$renderer" != "stream-json" && -n "$oneshot" && "$oneshot" != "-" ]]; then
     run_cmd="$oneshot"
     renderer="plain"
-  else
-    renderer="$(agent_profile "$agent" renderer)"
   fi
   local raw_log="$LOG_DIR/${id}-refine.log"
+  local rendered_log="$LOG_DIR/${id}-refine.stream.log"
+  local last_event_file="$STATE_DIR/${id}.last_event"
+  printf '[refine] starting %s (effort=%s)\n' "$agent" "$effort" > "$last_event_file"
+  : > "$rendered_log"
 
   local before_status
   before_status="$(git -C "$REPO_ROOT" status --porcelain)"
 
   local rc=0
+  set +e
   (
+    printf '[%s] [refine] starting %s (effort=%s)\n' "$(date -Iseconds)" "$agent" "$effort"
     cd "$REPO_ROOT"
     export PROMPT_FILE="$prompt_file"
     export WORKTREE="$REPO_ROOT"
@@ -6239,10 +6457,13 @@ cmd_refine() {
     export ATTEMPT="1"
     export SESSION_ID="$session_id"
     export MODE="refine"
+    export POTATO_EFFORT="$effort"
     export FACTORY_HOME="$FACTORY_HOME"
     export POTATO_DIR="$POTATO_DIR"
-    bash -c "$run_cmd" < "$prompt_file"
-  ) > "$raw_log" 2>&1 || rc=$?
+    bash -c "$run_cmd" < "$prompt_file" 2>&1
+  ) | POTATO_RENDERER="$renderer" bash "$FACTORY_HOME/bin/render-stream.sh" "$raw_log" "$rendered_log" "$last_event_file"
+  rc="${PIPESTATUS[0]}"
+  set -e
 
   local after_status
   after_status="$(git -C "$REPO_ROOT" status --porcelain)"
@@ -6256,15 +6477,19 @@ cmd_refine() {
   items_file="$(mktemp "$PROMPT_DIR/.refine-items.XXXXXX")"
   if ! agent_final_text "$raw_log" "$renderer" --checklist > "$items_file"; then
     rm -f "$items_file"
+    printf '[refine] failed (exit %d)\n' "$rc" > "$last_event_file"
     die "Refine of $id produced no '- [ ]' checklist items (agent exit $rc). The ticket was left untouched; raw agent output: $raw_log"
   fi
 
+  local n_items
+  n_items="$(grep -c '^- \[ \]' "$items_file" || true)"
   replace_proposed_criteria "$ticket_file" "$items_file"
   rm -f "$items_file"
   ensure_criteria_ids "$ticket_file"
 
   set_org_header "$ticket_file" CRITERIA_APPROVED "no"
   set_org_header "$ticket_file" CRITERIA_HASH ""
+  printf '[refine] done (%s criteria)\n' "${n_items:-0}" > "$last_event_file"
   info "Refined $id -> updated * Acceptance criteria (proposed) in $ticket_file"
   info "Review/edit criteria, then approve with: factory approve $id (or press 'a' in Emacs)."
 }
@@ -6390,6 +6615,38 @@ cmd_set_agent() {
   else
     kv_set "$POTATO_USER_DIR/config" agent "$name"
     info "agent=$name saved in $POTATO_USER_DIR/config"
+  fi
+}
+
+# factory effort [--plain]
+cmd_effort() {
+  local plain=0
+  [[ "${1:-}" == "--plain" ]] && plain=1
+  load_repo_if_any
+  local r eff src
+  r="$(resolve_effort)"
+  eff="${r%%$'\t'*}"; src="${r#*$'\t'}"
+  if [[ "$plain" -eq 1 ]]; then
+    printf '%s\n' "$eff"
+  else
+    printf '%-12s %s (%s)\n' "effort" "$eff" "$src"
+  fi
+}
+
+# factory set-effort <level> [--repo]   (default: user config ~/.config/potato/config)
+cmd_set_effort() {
+  [[ $# -ge 1 ]] || die "Usage: factory set-effort <auto|none|low|medium|high|xhigh|max> [--repo]"
+  local level="$1" scope="user"
+  [[ "${2:-}" == "--repo" ]] && scope="repo"
+  load_repo_if_any
+  validate_effort "$level"
+  if [[ "$scope" == repo ]]; then
+    [[ -n "${POTATO_DIR:-}" ]] || die "Not inside a git repository."
+    kv_set "$POTATO_DIR/config" default_effort "$level"
+    info "default_effort=$level saved in $POTATO_DIR/config"
+  else
+    kv_set "$POTATO_USER_DIR/config" effort "$level"
+    info "effort=$level saved in $POTATO_USER_DIR/config"
   fi
 }
 
@@ -6770,6 +7027,7 @@ cmd_learn() {
     export ATTEMPT="1"
     export SESSION_ID="$(gen_uuid)"
     export MODE="learn"
+    export POTATO_EFFORT="$(get_default_effort)"
     export FACTORY_HOME="$FACTORY_HOME"
     export POTATO_DIR="$POTATO_DIR"
     bash -c "$run_cmd" < "$prompt_file"
@@ -7178,6 +7436,7 @@ cmd_run() {
       export ATTEMPT="$attempt"
       export SESSION_ID="$session_id"
       export MODE="run"
+      export POTATO_EFFORT="$(get_default_effort)"
       export FACTORY_HOME="$FACTORY_HOME"
       export POTATO_DIR="$POTATO_DIR"
       bash -c "$agent_cmd" < "$prompt_file" 2>&1
@@ -7648,6 +7907,7 @@ cmd_review() {
     export ATTEMPT="1"
     export SESSION_ID="$session_id"
     export MODE="review"
+    export POTATO_EFFORT="$(get_default_effort)"
     export FACTORY_HOME="$FACTORY_HOME"
     export POTATO_DIR="$POTATO_DIR"
     bash -c "$reviewer_cmd" < "$prompt_file"
@@ -8182,6 +8442,7 @@ PYEOF
     export ATTEMPT="1"
     export SESSION_ID="$session_id"
     export MODE="$mode"
+    export POTATO_EFFORT="$(get_default_effort)"
     export FACTORY_HOME="$FACTORY_HOME"
     export POTATO_DIR="$POTATO_DIR"
     bash -c "$agent_cmd" < "$prompt_file" 2>&1
@@ -8388,6 +8649,8 @@ main() {
     agents)       cmd_agents "$@" ;;
     agent)        cmd_agent "$@" ;;
     set-agent)    cmd_set_agent "$@" ;;
+    effort)       cmd_effort "$@" ;;
+    set-effort)   cmd_set_effort "$@" ;;
     run)          cmd_run "$@" ;;
     run-all)      cmd_run_all "$@" ;;
     status)       cmd_status "$@" ;;
@@ -10209,11 +10472,13 @@ command and log renderer.
 #   $ATTEMPT       Attempt number (1, 2, ...)
 #   $SESSION_ID    UUID generated per ticket+attempt (for --session-id / --resume)
 #   $MODE          "run", "review", or "draft"
+#   $POTATO_EFFORT Optional reasoning effort override ("auto", "low", "medium", "high", "xhigh", "max")
 #   $FACTORY_HOME  Directory where potato-phy lives
 
 # Default adapter: Antigravity CLI (agy)
 # Uses --mode plan in read-only phases (refine/review/draft/mission/learn) and --mode auto for implementation/spec runs.
-agy | agy -p "$(cat "$PROMPT_FILE")" $(case "$MODE" in refine|review|draft|mission|learn) echo "--mode plan";; *) echo "--mode auto --disable-slash-commands";; esac) --output-format stream-json
+# Uses --effort low in fast planning phases (refine/draft/learn) unless overridden via POTATO_EFFORT (leaving run and mission at default/high effort).
+agy | agy -p "$(cat "$PROMPT_FILE")" $(case "${MODE:-}" in refine|review|draft|mission|learn) echo "--mode plan";; *) echo "--mode auto --disable-slash-commands";; esac) $(e="${POTATO_EFFORT:-}"; if [ -n "$e" ] && [ "$e" != auto ]; then echo "--effort $e"; elif [[ " refine draft learn " == *" ${MODE:-} "* ]]; then echo "--effort low"; fi) --output-format stream-json
 
 # Alternative: Grok Build CLI (docs.grok.com/build/overview)
 grok | grok -p "$(cat "$PROMPT_FILE")" --always-approve --output-format stream-json --session-id "$SESSION_ID"
@@ -10249,7 +10514,7 @@ fake | bash "$FACTORY_HOME/bin/fake-agent.sh" "$PROMPT_FILE"
 # Override or extend in ~/.config/potato/profiles.conf (first match wins).
 # Unknown agents fall back to the "generic" row.
 
-agy          | gemini       | .gemini/skills            | agy --resume %s     | stream-json | agy -p "$(cat "$PROMPT_FILE")" --mode plan --output-format text
+agy          | gemini       | .gemini/skills            | agy --resume %s     | stream-json | agy -p "$(cat "$PROMPT_FILE")" --mode plan $(e="${POTATO_EFFORT:-}"; if [ -n "$e" ] && [ "$e" != auto ]; then echo "--effort $e"; elif [[ " refine draft learn " == *" ${MODE:-refine} "* ]]; then echo "--effort low"; fi) --output-format text
 grok         | grok         | .grok/skills              | grok --resume %s    | stream-json | grok -p "$(cat "$PROMPT_FILE")" --always-approve --output-format plain
 claude       | claude       | .claude/skills            | claude --resume %s  | plain       | claude -p "$(cat "$PROMPT_FILE")" --output-format text
 gemini       | gemini       | .gemini/commands          | gemini --resume %s  | plain       | gemini -p "$(cat "$PROMPT_FILE")" --output-format text
@@ -10724,8 +10989,8 @@ echo "PASS refine-regression (14 items, no transcript leak, failure leaves ticke
 (use-package potato
   :ensure nil
   :load-path (lambda () (list (expand-file-name "potato" user-emacs-directory)))
-  :commands (potato-dashboard potato-set-agent potato-init-project
-             potato-adopt-repo potato-spec-init potato-close-panel)
+  :commands (potato-dashboard potato-set-agent potato-set-effort potato-cycle-effort
+             potato-init-project potato-adopt-repo potato-spec-init potato-close-panel)
   :bind (("C-c p f" . potato-dashboard)
          ("C-c p q" . potato-close-panel)))
 #+end_src
