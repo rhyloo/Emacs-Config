@@ -5274,6 +5274,27 @@ alone would leave window points at the top of the buffer."
   (potato--open-check-script dir))
 
 ;;;###autoload
+(defun potato-setup-repo (&optional dir)
+  "Run 1-step auto-setup on an unadopted git repository DIR.
+Runs `factory setup' and opens `.git/potato/check.sh' for review/approval (G)."
+  (interactive)
+  (let* ((default-dir (or dir
+                          (ignore-errors (potato--resolve-root))
+                          default-directory))
+         (target (if dir
+                     (expand-file-name dir)
+                   (expand-file-name
+                    (read-directory-name "Git repository to auto-setup: "
+                                         default-dir nil t)))))
+    (potato--setup-dir target)))
+
+(defun potato--setup-dir (dir)
+  "Auto-setup git repository DIR privately and open generated check.sh."
+  (message "%s" (string-trim (potato--call-sync nil "setup" dir)))
+  (potato-dashboard dir)
+  (potato--open-check-script dir))
+
+;;;###autoload
 (defun potato-migrate-repo ()
   "Migrate a v1-v3 working-tree layout in the current repo into .git/potato/."
   (interactive)
@@ -6125,6 +6146,7 @@ With prefix argument BROWSE, open the rules.d directory in dired instead."
     (define-key map (kbd "G") #'potato-toggle-approve-gate)
     (define-key map (kbd "I") #'potato-init-project)
     (define-key map (kbd "A") #'potato-adopt-repo)
+    (define-key map (kbd "S") #'potato-setup-repo)
     (define-key map (kbd "w") #'potato-set-agent)
     (define-key map (kbd "W") #'potato-cycle-effort)
     (define-key map (kbd "k") #'potato-delete-ticket)
@@ -7455,6 +7477,174 @@ cmd_adopt() {
   if [[ "$gate_approved" == "no" ]]; then
     info "Review $pdir/check.sh (or run 'factory gate-draft') and approve with 'factory approve-gate' (or 'G' in Emacs)."
   fi
+}
+
+cmd_setup() {
+  local target="" agent_override=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --agent|-a)
+        [[ $# -ge 2 ]] || die "Missing agent name after $1"
+        agent_override="$2"
+        shift 2
+        ;;
+      -*)
+        die "Unknown option for setup: $1"
+        ;;
+      *)
+        [[ -z "$target" ]] || die "Unexpected argument for setup: $1"
+        target="$1"
+        shift
+        ;;
+    esac
+  done
+  [[ -n "$target" ]] || target="$PWD"
+
+  local root pdir
+  root="$(git -C "$target" rev-parse --show-toplevel 2>/dev/null)" || die "Not an existing git repository: $target"
+  pdir="$(resolve_potato_dir "$root")"
+  mkdir -p "$pdir/state" "$pdir/logs" "$pdir/worktrees" "$pdir/prompts" "$pdir/reviews" "$pdir/tickets"
+
+  local before_status
+  before_status="$(git -C "$root" status --porcelain)"
+
+  # Pass 1: Deterministic offline detection (zero LLM calls when detectable and passing)
+  local detect_list
+  detect_list="$(bash "$FACTORY_HOME/bin/detect-gate.sh" --list "$root" 2>/dev/null || true)"
+  if [[ -n "$detect_list" && "$detect_list" != *"No known build/test systems detected."* ]]; then
+    info "Auto-detecting build/test/try systems in $root..."
+    bash "$FACTORY_HOME/bin/detect-gate.sh" --generate "$root" "$pdir"
+    local det_ok=1
+    bash -n "$pdir/check.sh" 2>/dev/null || det_ok=0
+    if [[ -f "$pdir/try.sh" ]]; then
+      bash -n "$pdir/try.sh" 2>/dev/null || det_ok=0
+    fi
+    if [[ "$det_ok" -eq 1 ]]; then
+      if ( cd "$root" && export POTATO_DIR="$pdir" POTATO_TARGET_DIR="$root" && bash "$pdir/check.sh" ) >"$pdir/logs/setup-detect-check.log" 2>&1; then
+        local lang="generic" build_cmd="" first_kind
+        first_kind="$(printf '%s\n' "$detect_list" | sed -n 's/^  - \([a-z0-9]*\):.*/\1/p' | head -n1)"
+        [[ -n "$first_kind" ]] && lang="$first_kind"
+        [[ -f "$pdir/build.sh" ]] && build_cmd='$POTATO_DIR/build.sh'
+        write_repo_conf "$pdir/config" "$lang" '$POTATO_DIR/check.sh' "$build_cmd" "$agent_override" "$DEFAULT_RETRIES" "no"
+        if [[ -f "$pdir/try.sh" ]]; then
+          kv_set "$pdir/config" try_cmd '$POTATO_DIR/try.sh'
+        fi
+        info "Setup complete (deterministic) for $root into $pdir (gate_approved=no)."
+        info "Review $pdir/check.sh and approve with 'factory approve-gate' (or 'G' in Emacs)."
+        return 0
+      fi
+      info "Deterministic check.sh did not pass cleanly; falling back to agent setup..."
+    fi
+  else
+    info "No standard build/test system detected in $root; falling back to agent setup..."
+  fi
+
+  # Ensure config exists with gate_approved=no even if agent setup fails
+  write_repo_conf "$pdir/config" "generic" '$POTATO_DIR/check.sh' "" "$agent_override" "$DEFAULT_RETRIES" "no"
+
+  # Pass 2: Provider-agnostic agent fallback with self-verification loop (up to 2 retries)
+  local agent="${agent_override:-$(get_default_agent)}"
+  local agent_cmd
+  agent_cmd="$(get_agent_cmd "$agent")" || die "Unknown adapter in agents.conf: $agent"
+
+  local max_attempts=3
+  local attempt=1
+  local last_err=""
+  while [[ "$attempt" -le "$max_attempts" ]]; do
+    local prompt_file="$pdir/prompts/setup-${agent}-attempt${attempt}.txt"
+    local raw_out stage_dir check_log session_id
+    raw_out="$(mktemp "$pdir/prompts/.setup-raw.XXXXXX")"
+    stage_dir="$(mktemp -d "$pdir/prompts/.setup-stage.XXXXXX")"
+    check_log="$pdir/logs/setup-attempt${attempt}-check.log"
+    session_id="$(gen_uuid)"
+
+    {
+      printf 'You are in READ-ONLY planning mode. Do NOT create or modify any repository files.\n'
+      printf 'Inspect the repository below and propose private potato-phy setup files.\n'
+      printf 'Output THREE fenced code blocks with exact filenames in the fence info string:\n'
+      printf '1. ```bash check.sh   (executable verification gate; starts with #!/usr/bin/env bash, uses ROOT="${POTATO_TARGET_DIR:-$PWD}", exits 0 on clean repo)\n'
+      printf '2. ```bash try.sh     (executable script to run/try the project)\n'
+      printf '3. ```markdown system.md (concise system/environment notes)\n\n'
+      printf '=== AUTO-DETECTION SUMMARY ===\n'
+      printf '%s\n' "${detect_list:-No known build/test systems detected.}"
+      printf '\n=== REPOSITORY FILES ===\n'
+      git -C "$root" ls-files | head -n 120
+      if [[ -n "$last_err" ]]; then
+        printf '\n=== PREVIOUS ATTEMPT FAILED (attempt %d/%d) ===\n' "$((attempt - 1))" "$max_attempts"
+        printf 'Fix the issue below and output all three fenced blocks again:\n%s\n' "$last_err"
+      fi
+      printf '\n'
+    } > "$prompt_file"
+
+    (
+      cd "$root"
+      export PROMPT_FILE="$prompt_file"
+      export WORKTREE="$root"
+      export TICKET_ID="setup"
+      export ATTEMPT="$attempt"
+      export SESSION_ID="$session_id"
+      export MODE="setup"
+      export POTATO_EFFORT="$(get_default_effort draft)"
+      export FACTORY_HOME="$FACTORY_HOME"
+      export POTATO_DIR="$pdir"
+      bash -c "$agent_cmd" < "$prompt_file"
+    ) > "$raw_out" 2>&1 || true
+
+    cp "$raw_out" "$pdir/logs/setup-attempt${attempt}.log"
+    local text_out
+    text_out="$(agent_final_text "$raw_out" "$(agent_profile "$agent" renderer)" --keep-fences)"
+    rm -f "$raw_out"
+
+    local parse_err=""
+    if ! parse_err="$(printf '%s\n' "$text_out" | python3 "$FACTORY_HOME/bin/parse-setup.py" --out "$stage_dir" 2>&1)"; then
+      last_err="Parse error: $parse_err"
+      rm -rf "$stage_dir"
+      attempt=$((attempt + 1))
+      continue
+    fi
+
+    local syntax_err=""
+    if ! syntax_err="$(bash -n "$stage_dir/check.sh" 2>&1)"; then
+      last_err="check.sh syntax error (bash -n): $syntax_err"
+      rm -rf "$stage_dir"
+      attempt=$((attempt + 1))
+      continue
+    fi
+    if ! syntax_err="$(bash -n "$stage_dir/try.sh" 2>&1)"; then
+      last_err="try.sh syntax error (bash -n): $syntax_err"
+      rm -rf "$stage_dir"
+      attempt=$((attempt + 1))
+      continue
+    fi
+
+    if ( cd "$root" && export POTATO_DIR="$pdir" POTATO_TARGET_DIR="$root" && bash "$stage_dir/check.sh" ) >"$check_log" 2>&1; then
+      cp "$stage_dir/check.sh" "$pdir/check.sh"
+      cp "$stage_dir/try.sh" "$pdir/try.sh"
+      cp "$stage_dir/system.md" "$pdir/system.md"
+      chmod +x "$pdir/check.sh" "$pdir/try.sh"
+      rm -rf "$stage_dir"
+
+      kv_set "$pdir/config" check_cmd '$POTATO_DIR/check.sh'
+      kv_set "$pdir/config" try_cmd '$POTATO_DIR/try.sh'
+      kv_set "$pdir/config" gate_approved "no"
+
+      local after_status
+      after_status="$(git -C "$root" status --porcelain)"
+      if [[ "$before_status" != "$after_status" ]]; then
+        printf 'WARNING: setup agent modified files in %s\n' "$root" >&2
+      fi
+      info "Setup complete (agent=$agent, attempt=$attempt/$max_attempts) for $root into $pdir (gate_approved=no)."
+      info "Review $pdir/check.sh and approve with 'factory approve-gate' (or 'G' in Emacs)."
+      return 0
+    else
+      last_err="check.sh exited non-zero: $(tail -n 30 "$check_log" 2>/dev/null || true)"
+      rm -rf "$stage_dir"
+      attempt=$((attempt + 1))
+    fi
+  done
+
+  kv_set "$pdir/config" gate_approved "no"
+  die "setup failed after $((max_attempts - 1)) retries (gate_approved=no): $last_err"
 }
 
 cmd_migrate() {
@@ -10388,6 +10578,7 @@ main() {
     init)         cmd_init "$@" ;;
     init-c)       cmd_init "${1:-}" --lang c ;;
     adopt)        cmd_adopt "$@" ;;
+    setup)        cmd_setup "$@" ;;
     migrate)      cmd_migrate "$@" ;;
     detect)       cmd_detect "$@" ;;
     gate-draft)   cmd_gate_draft "$@" ;;
@@ -11009,6 +11200,7 @@ def main():
     args = sys.argv[1:]
     want_list = "--checklist" in args
     want_refine = "--refine" in args
+    keep_fences = "--keep-fences" in args
     text = final_text(sys.stdin.read())
     if want_refine:
         parsed = parse_refine(text)
@@ -11022,7 +11214,9 @@ def main():
             return 3
         print("\n".join(items))
         return 0
-    text = FENCE.sub("", text).strip("\n")
+    if not keep_fences:
+        text = FENCE.sub("", text)
+    text = text.strip("\n")
     if text.strip():
         print(text)
     return 0
@@ -11064,9 +11258,11 @@ find_dirs() {
 
 CHECK_ITEMS=()
 BUILD_ITEMS=()
+TRY_ITEMS=()
 
 add_check() { CHECK_ITEMS+=("$1${SEP}$2${SEP}$3${SEP}$4"); }
 add_build() { BUILD_ITEMS+=("$1${SEP}$2${SEP}$3${SEP}$4"); }
+add_try()   { TRY_ITEMS+=("$1${SEP}$2${SEP}$3${SEP}$4"); }
 
 rel_of() {
   local d="$1"
@@ -11097,6 +11293,15 @@ scan_repo() {
       if grep -Eq '^[[:space:]]*all[[:space:]]*:' "$mk"; then
         add_build "make:$rel" "$rel" "make" "make all"
       fi
+      if grep -Eq '^[[:space:]]*run[[:space:]]*:' "$mk"; then
+        add_try "make:$rel" "$rel" "make" "make run"
+      else
+        local mk_bin
+        mk_bin="$(sed -nE 's/^[[:space:]]*(TARGET|BIN|PROG|PROGRAM|EXEC|APP)[[:space:]]*[:?]?=[[:space:]]*([^[:space:]#]+).*/\2/p' "$mk" | head -n1)"
+        if [[ -n "$mk_bin" && "$mk_bin" != *'$'* ]]; then
+          add_try "make:$rel" "$rel" "make" "make && ./$mk_bin"
+        fi
+      fi
     fi
 
     # 2. CMake
@@ -11109,6 +11314,7 @@ scan_repo() {
     if [[ -f "$d/Cargo.toml" ]]; then
       add_check "rust:$rel" "$rel" "cargo" "cargo test && (cargo clippy --version >/dev/null 2>&1 && cargo clippy --all-targets -- -D warnings || echo '[lint] clippy not installed, skipping.')"
       add_build "rust:$rel" "$rel" "cargo" "cargo build"
+      add_try "rust:$rel" "$rel" "cargo" "cargo run"
     fi
 
     # 4. Python (pyproject.toml / setup.py / requirements.txt / tests/test_*.py)
@@ -11136,6 +11342,28 @@ scan_repo() {
       add_check "python:$rel" "$rel" "python3" "$py_cmd"
       if [[ -f "$d/.importlinter" ]] || grep -qs '\[tool\.importlinter' "$d/pyproject.toml" 2>/dev/null; then
         add_check "arch:py:$rel" "$rel" "lint-imports" "lint-imports"
+      fi
+      local py_entry=""
+      for py_entry in __main__.py main.py app.py core.py run.py; do
+        if [[ -f "$d/$py_entry" ]]; then
+          if grep -Eq 'argparse|sys\.argv|click|typer' "$d/$py_entry"; then
+            add_try "python:$rel" "$rel" "python3" "python3 $py_entry --help"
+          else
+            add_try "python:$rel" "$rel" "python3" "python3 $py_entry"
+          fi
+          break
+        fi
+      done
+      if [[ -d "$d/src" ]]; then
+        local pkg_main
+        for pkg_main in "$d"/src/*/__main__.py; do
+          if [[ -f "$pkg_main" ]]; then
+            local pkg_name
+            pkg_name="$(basename "$(dirname "$pkg_main")")"
+            add_try "python:$rel" "$rel" "python3" "PYTHONPATH=src python3 -m $pkg_name"
+            break
+          fi
+        done
       fi
     fi
 
@@ -11168,12 +11396,51 @@ scan_repo() {
       if [[ "$has_build" -eq 1 ]]; then
         add_build "node:$rel" "$rel" "$pm" "$pm run build"
       fi
+      local has_dev=0 has_start=0
+      if command -v jq >/dev/null 2>&1; then
+        jq -e '.scripts.dev' "$d/package.json" >/dev/null 2>&1 && has_dev=1 || true
+        jq -e '.scripts.start' "$d/package.json" >/dev/null 2>&1 && has_start=1 || true
+      else
+        grep -q '"dev"[[:space:]]*:' "$d/package.json" && has_dev=1 || true
+        grep -q '"start"[[:space:]]*:' "$d/package.json" && has_start=1 || true
+      fi
+      if [[ "$has_dev" -eq 1 ]]; then
+        add_try "node:$rel" "$rel" "$pm" "[ -d node_modules ] || $pm install; $pm run dev"
+      elif [[ "$has_start" -eq 1 ]]; then
+        add_try "node:$rel" "$rel" "$pm" "[ -d node_modules ] || $pm install; $pm start"
+      fi
     fi
 
     # 6. Go (go.mod)
     if [[ -f "$d/go.mod" ]]; then
       add_check "go:$rel" "$rel" "go" "go vet ./... && go test ./..."
       add_build "go:$rel" "$rel" "go" "go build ./..."
+      local go_try="go run ."
+      if [[ -d "$d/cmd" ]]; then
+        local first_cmd
+        first_cmd="$(find "$d/cmd" -mindepth 1 -maxdepth 1 -type d | sort | head -n1)"
+        [[ -n "$first_cmd" ]] && go_try="go run ./cmd/$(basename "$first_cmd")"
+      fi
+      add_try "go:$rel" "$rel" "go" "$go_try"
+    fi
+
+    # 6b. Emacs / Org config or package
+    if [[ -f "$d/init.el" || -f "$d/early-init.el" ]] || { [[ "$rel" == "." ]] && compgen -G "$d/*.el" >/dev/null 2>&1; }; then
+      local el_check="emacs --batch -Q --eval '(progn (require (quote bytecomp)) (let ((errs 0) (byte-compile-dest-file-function (lambda (_) (make-temp-file \"potato-elc-\" nil \".elc\")))) (dolist (f (directory-files \".\" t \"\\\\.el\\\\'\")) (unless (string-match-p \"^\\\\.\" (file-name-nondirectory f)) (unless (byte-compile-file f) (setq errs (1+ errs))))) (when (> errs 0) (kill-emacs 1))))'"
+      add_check "emacs:$rel" "$rel" "emacs" "$el_check"
+      if compgen -G "$d/*.org" >/dev/null 2>&1 && grep -qs ':tangle' "$d"/*.org 2>/dev/null; then
+        add_build "emacs:$rel" "$rel" "emacs" "emacs --batch -Q --eval '(progn (require (quote ob-tangle)) (dolist (f (directory-files \".\" t \"\\\\.org\\\\'\")) (org-babel-tangle-file f)))'"
+      fi
+      if [[ -f "$d/init.el" ]]; then
+        add_try "emacs:$rel" "$rel" "emacs" "emacs -Q -l init.el"
+      else
+        add_try "emacs:$rel" "$rel" "emacs" "emacs -Q"
+      fi
+    elif [[ "$rel" == "." ]] && compgen -G "$d/*.org" >/dev/null 2>&1 && grep -qs ':tangle' "$d"/*.org 2>/dev/null; then
+      local org_tangle="emacs --batch -Q --eval '(progn (require (quote ob-tangle)) (dolist (f (directory-files \".\" t \"\\\\.org\\\\'\")) (org-babel-tangle-file f)))'"
+      add_check "emacs:$rel" "$rel" "emacs" "$org_tangle"
+      add_build "emacs:$rel" "$rel" "emacs" "$org_tangle"
+      add_try "emacs:$rel" "$rel" "emacs" "emacs -Q"
     fi
 
     # 7. Meson (meson.build)
@@ -11224,6 +11491,13 @@ if [[ "$MODE" == "--list" ]]; then
   if [[ "${#BUILD_ITEMS[@]}" -gt 0 ]]; then
     echo "Detected build components:"
     for local_item in "${BUILD_ITEMS[@]}"; do
+      IFS="$SEP" read -r lbl rdir tool cmd <<< "$local_item"
+      printf '  - %-16s dir=%-12s tool=%-8s cmd=%s\n' "$lbl" "$rdir" "$tool" "$cmd"
+    done
+  fi
+  if [[ "${#TRY_ITEMS[@]}" -gt 0 ]]; then
+    echo "Detected try components:"
+    for local_item in "${TRY_ITEMS[@]}"; do
       IFS="$SEP" read -r lbl rdir tool cmd <<< "$local_item"
       printf '  - %-16s dir=%-12s tool=%-8s cmd=%s\n' "$lbl" "$rdir" "$tool" "$cmd"
     done
@@ -11325,6 +11599,23 @@ BHDR
     } > "$BUILD_FILE"
     chmod +x "$BUILD_FILE"
   fi
+
+  if [[ "${#TRY_ITEMS[@]}" -gt 0 ]]; then
+    TRY_FILE="$OUT_DIR/try.sh"
+    IFS="$SEP" read -r lbl rdir tool cmd <<< "${TRY_ITEMS[0]}"
+    {
+      cat <<'THDR'
+#!/usr/bin/env bash
+# try.sh — Auto-generated private try/run script for potato-phy
+set -euo pipefail
+
+ROOT="${POTATO_TARGET_DIR:-$PWD}"
+THDR
+      printf 'cd "$ROOT/%s"\n' "$rdir"
+      printf 'exec bash -c %q\n' "$cmd"
+    } > "$TRY_FILE"
+    chmod +x "$TRY_FILE"
+  fi
   exit 0
 fi
 
@@ -11411,6 +11702,120 @@ exit 0
 #+end_src
 
 Deterministic fake agent for end-to-end tests. It spends no tokens.
+
+#+begin_src python -i :tangle potato/bin/parse-setup.py :mkdirp yes :tangle-mode (identity #o755) :comments no :padline no :noweb no :eval no
+#!/usr/bin/env python3
+"""parse-setup.py — Extract fenced check.sh, try.sh, and system.md blocks from agent output.
+
+Usage:
+  parse-setup.py --out <dir> [input_file]
+
+Reads stdin when input_file is omitted. Validates all required blocks before
+writing any files so malformed or incomplete output never leaves broken scripts.
+"""
+import argparse
+import os
+import re
+import sys
+
+REQUIRED_FILES = ("check.sh", "try.sh", "system.md")
+EXECUTABLE_FILES = {"check.sh", "try.sh"}
+FENCE_OPEN_RE = re.compile(r"^([`~]{3,})[ \t]*(.*)$")
+
+
+def normalize_target(info: str):
+    """Return canonical filename if fence info string names a target file, else None."""
+    info = info.strip()
+    if not info:
+        return None
+    # Support: "bash check.sh", "sh check.sh", "check.sh", "bash:check.sh", "markdown system.md"
+    tokens = re.split(r"[\s:]+", info)
+    for tok in reversed(tokens):
+        cleaned = tok.strip("\"'`")
+        if cleaned in REQUIRED_FILES:
+            return cleaned
+    return None
+
+
+def parse_blocks(text: str):
+    """Parse fenced code blocks for REQUIRED_FILES. Raises ValueError on malformed/missing blocks."""
+    lines = text.splitlines(keepends=True)
+    blocks = {}
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        m = FENCE_OPEN_RE.match(line.rstrip("\r\n"))
+        if m:
+            fence = m.group(1)
+            info = m.group(2)
+            target = normalize_target(info)
+            fence_char = fence[0]
+            fence_len = len(fence)
+            close_re = re.compile(r"^" + re.escape(fence_char) + r"{" + str(fence_len) + r",}[ \t]*$")
+            i += 1
+            body = []
+            closed = False
+            while i < n:
+                cur = lines[i]
+                if close_re.match(cur.rstrip("\r\n")):
+                    closed = True
+                    i += 1
+                    break
+                body.append(cur)
+                i += 1
+            if not closed:
+                if target is not None:
+                    raise ValueError(f"Unclosed fenced block for {target}")
+                raise ValueError("Unclosed fenced block in agent output")
+            if target is not None:
+                content = "".join(body)
+                if not content.strip():
+                    raise ValueError(f"Empty fenced block for {target}")
+                blocks[target] = content
+        else:
+            i += 1
+
+    missing = [name for name in REQUIRED_FILES if name not in blocks]
+    if missing:
+        raise ValueError("Missing required fenced block(s): " + ", ".join(missing))
+    return blocks
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Extract check.sh, try.sh, and system.md from fenced agent output.")
+    ap.add_argument("--out", required=True, help="Directory to write extracted files into")
+    ap.add_argument("input_file", nargs="?", help="Input file (defaults to stdin)")
+    args = ap.parse_args()
+
+    if args.input_file:
+        with open(args.input_file, "r", encoding="utf-8", errors="replace") as fh:
+            raw = fh.read()
+    else:
+        raw = sys.stdin.read()
+
+    try:
+        blocks = parse_blocks(raw)
+    except ValueError as exc:
+        print(f"[parse-setup] ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    os.makedirs(args.out, exist_ok=True)
+    for name in REQUIRED_FILES:
+        dst = os.path.join(args.out, name)
+        content = blocks[name]
+        if not content.endswith("\n"):
+            content += "\n"
+        with open(dst, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        if name in EXECUTABLE_FILES:
+            os.chmod(dst, 0o755)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+#+end_src
 
 #+begin_src bash -i :tangle potato/bin/fake-agent.sh :mkdirp yes :tangle-mode (identity #o755) :comments no :padline no :noweb no :eval no
 #!/usr/bin/env bash
@@ -11574,6 +11979,89 @@ set -euo pipefail
 ROOT="${POTATO_TARGET_DIR:-$PWD}"
 cd "$ROOT"
 if [[ -f Makefile ]]; then make check; elif [[ -f pyproject.toml ]]; then pytest -q; elif [[ -f Cargo.toml ]]; then cargo test; else echo "[check] OK"; fi
+EOF
+  exit 0
+fi
+
+if [[ "$MODE" == "setup" ]]; then
+  if [[ "${FAKE_SETUP_BAD_PARSE:-0}" == "1" ]]; then
+    printf 'Here is an incomplete response without required fenced blocks.\n'
+    exit 0
+  fi
+  if [[ "${FAKE_SETUP_ALWAYS_FAIL:-0}" == "1" ]]; then
+    cat <<'EOF'
+Proposing setup files:
+
+```bash check.sh
+#!/usr/bin/env bash
+set -euo pipefail
+echo "[check] intentional failure" >&2
+exit 1
+```
+
+```bash try.sh
+#!/usr/bin/env bash
+set -euo pipefail
+echo "[try] ok"
+```
+
+```markdown system.md
+# System
+Custom repo under test.
+```
+EOF
+    exit 0
+  fi
+  if [[ "${FAKE_SETUP_FAIL_ONCE:-0}" == "1" && "${ATTEMPT:-1}" -eq 1 ]]; then
+    cat <<'EOF'
+Initial setup attempt:
+
+```bash check.sh
+#!/usr/bin/env bash
+set -euo pipefail
+echo "[check] first-attempt-error: missing custom check" >&2
+exit 1
+```
+
+```bash try.sh
+#!/usr/bin/env bash
+set -euo pipefail
+echo "[try] custom app"
+```
+
+```markdown system.md
+# System
+Custom repo (attempt 1).
+```
+EOF
+    exit 0
+  fi
+  cat <<'EOF'
+Here are the proposed private setup files for this repository:
+
+```bash check.sh
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="${POTATO_TARGET_DIR:-$PWD}"
+cd "$ROOT"
+echo "[check] custom repo gate OK"
+```
+
+```bash try.sh
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="${POTATO_TARGET_DIR:-$PWD}"
+cd "$ROOT"
+echo "[try] custom repo OK"
+```
+
+```markdown system.md
+# System
+- Target: custom repository
+- Verification: private check.sh gate
+```
+
+All done!
 EOF
   exit 0
 fi
@@ -12369,7 +12857,7 @@ command and log renderer.
 # Default adapter: Antigravity CLI (agy)
 # Uses --mode plan in read-only phases (refine/review/draft/mission/learn) and --mode auto for implementation/spec runs.
 # Uses --effort low in fast/routine phases (refine/run/merge/draft/learn) unless overridden via POTATO_EFFORT.
-agy | agy -p "$(cat "$PROMPT_FILE")" $(case "${MODE:-}" in refine|review|draft|mission|learn) echo "--mode plan";; *) echo "--mode auto --disable-slash-commands";; esac) $(e="${POTATO_EFFORT:-}"; if [ -n "$e" ] && [ "$e" != auto ]; then echo "--effort $e"; elif [[ " refine run merge draft learn " == *" ${MODE:-} "* ]]; then echo "--effort low"; fi) --output-format stream-json
+agy | agy -p "$(cat "$PROMPT_FILE")" $(case "${MODE:-}" in refine|review|draft|setup|mission|learn) echo "--mode plan";; *) echo "--mode auto --disable-slash-commands";; esac) $(e="${POTATO_EFFORT:-}"; if [ -n "$e" ] && [ "$e" != auto ]; then echo "--effort $e"; elif [[ " refine run merge draft setup learn " == *" ${MODE:-} "* ]]; then echo "--effort low"; fi) --output-format stream-json
 
 # Alternative: Grok Build CLI (docs.grok.com/build/overview)
 grok | grok -p "$(cat "$PROMPT_FILE")" --always-approve --output-format stream-json --session-id "$SESSION_ID"
