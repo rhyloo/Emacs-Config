@@ -257,10 +257,14 @@ Here is configurations without package needed.
       (delete-window w))))
 (add-hook 'shell-mode-hook
           (lambda () (add-hook 'kill-buffer-hook #'my/shell-close-own-window nil t)))
+(add-hook 'ghostel-mode-hook
+          (lambda () (add-hook 'kill-buffer-hook #'my/shell-close-own-window nil t)))
 
-;; Shells open in an ordinary window below, not a side window: a side window
-;; is locked in place (C-x 1 refuses, C-x b cannot show other buffers in it).
-;; On the netbook 600 px are too few to split: the shell takes the window.
+;; Shells and terminals open in an ordinary window below, not a side window:
+;; a side window is locked in place (C-x 1 refuses, C-x b cannot show other
+;; buffers in it). On the netbook 600 px are too few to split: the shell
+;; takes the window. Interactive agy panels open on the right, matching
+;; claude-code-ide.
 (add-to-list 'display-buffer-alist
              (if my/lite-p
                  '("\\*shell" (display-buffer-reuse-window display-buffer-same-window))
@@ -268,18 +272,40 @@ Here is configurations without package needed.
                  (display-buffer-reuse-window display-buffer-at-bottom)
                  (window-height . 0.3))))
 
+(unless my/lite-p
+  (add-to-list 'display-buffer-alist
+               '("\\`\\*term:"
+                 (display-buffer-reuse-window display-buffer-at-bottom)
+                 (window-height . 0.3)))
+  (add-to-list 'display-buffer-alist
+               '("\\`\\*agy:"
+                 (display-buffer-reuse-window display-buffer-in-direction)
+                 (direction . right)
+                 (window-width . 90))))
+
 (defun my/shell-here (&optional dir)
-  "Abrir una shell nombrada según el directorio (local o remoto vía Tramp)."
+  "Abrir un terminal ghostel en DIR, o shell-mode en modo ligero."
   (interactive)
   (let* ((dir (or dir default-directory))
-         (host (or (file-remote-p dir 'host) "local"))
-         (name (format "*shell:%s:%s*"
-                       host
-                       (file-name-nondirectory
-                        (directory-file-name dir)))))
-    (let ((default-directory dir))
-      ;; get-buffer-create + shell respeta display-buffer-alist
-      (shell (get-buffer-create name)))))
+         (dir-name (file-name-nondirectory (directory-file-name dir))))
+    (if (and (not my/lite-p)
+             (not (file-remote-p dir))
+             (require 'ghostel nil t))
+        (let* ((name (format "*term:local:%s*" dir-name))
+               (existing (get-buffer name)))
+          (if (and existing (get-buffer-process existing))
+              (progn
+                (pop-to-buffer existing)
+                existing)
+            (let* ((default-directory dir)
+                   (buf (ghostel-create name)))
+              (pop-to-buffer buf)
+              buf)))
+      (let* ((host (or (file-remote-p dir 'host) "local"))
+             (name (format "*shell:%s:%s*" host dir-name))
+             (default-directory dir))
+        ;; get-buffer-create + shell respeta display-buffer-alist
+        (shell (get-buffer-create name))))))
 
 (defun my/ssh-hosts-from-config ()
   "Leer los nombres de Host definidos en ~/.ssh/config."
@@ -297,19 +323,51 @@ Here is configurations without package needed.
     (delete-dups (nreverse hosts))))
 
 (defun my/shell-remote (host)
-  "Abrir una shell remota en un HOST de ~/.ssh/config, preguntando el path."
+  "Abrir una sesión SSH en HOST de ~/.ssh/config (ghostel nativo o Tramp en modo ligero)."
   (interactive
    (list (completing-read "Host SSH: " (my/ssh-hosts-from-config))))
-  (let ((path (read-string (format "Ruta en %s: " host)
-                           (format "/ssh:%s:~/" host))))
-    (my/shell-here path)))
+  (if (and (not my/lite-p) (require 'ghostel nil t))
+      (let* ((name (format "*term:%s*" host))
+             (buf (get-buffer-create name)))
+        (pop-to-buffer buf)
+        (unless (get-buffer-process buf)
+          (ghostel-exec buf "ssh" (list host)))
+        buf)
+    (let ((path (read-string (format "Ruta en %s: " host)
+                             (format "/ssh:%s:~/" host))))
+      (my/shell-here path))))
+
+(defun my/agy-here (&optional dir)
+  "Abrir una sesión interactiva de agy en un panel ghostel a la derecha."
+  (interactive)
+  (when my/lite-p
+    (user-error "my/agy-here no está disponible en modo ligero (EMACS_LITE=1)"))
+  (unless (require 'ghostel nil t)
+    (user-error "ghostel no está disponible"))
+  (unless (executable-find "agy")
+    (user-error "No se encontró el ejecutable `agy' en PATH"))
+  (let* ((proj (and (not dir) (fboundp 'project-current) (project-current)))
+         (root (or dir (if proj (project-root proj) default-directory)))
+         (name (format "*agy:%s*"
+                       (file-name-nondirectory (directory-file-name root))))
+         (buf (get-buffer-create name)))
+    (pop-to-buffer buf)
+    (unless (get-buffer-process buf)
+      (let ((default-directory root))
+        (ghostel-exec buf "agy")))
+    buf))
+
+(defun my/shell-buffer-p (buf)
+  "Devolver non-nil si BUF es un terminal ghostel, agy o shell gestionado."
+  (let ((name (buffer-name buf)))
+    (or (string-prefix-p "*term:" name)
+        (string-prefix-p "*agy:" name)
+        (string-prefix-p "*shell" name))))
 
 (defun my/switch-shell ()
-  "Saltar a una shell existente mostrando su directorio ACTUAL."
+  "Saltar a un terminal/agy/shell existente mostrando su directorio ACTUAL."
   (interactive)
-  (let* ((shells (cl-remove-if-not
-                  (lambda (b) (string-prefix-p "*shell" (buffer-name b)))
-                  (buffer-list)))
+  (let* ((shells (cl-remove-if-not #'my/shell-buffer-p (buffer-list)))
          ;; Construir "nombre  →  directorio-actual" en tiempo real
          (candidates
           (mapcar (lambda (b)
@@ -492,8 +550,9 @@ https://www.reddit.com/r/emacs/comments/1h2o8hr/share_your_mx_compile_compilatio
   "p" '("copiar la ruta del fichero" . my/get-pwd)
   "n" '("nuevo fichero/carpeta en /tmp" . my/create-temp)
   "f" '("panel de ficheros" . my/files-side)
-  "t" '("shell aquí" . my/shell-here)
-  "T" '("shell remota (ssh)" . my/shell-remote)
+  "t" '("terminal aquí" . my/shell-here)
+  "T" '("terminal remota (ssh)" . my/shell-remote)
+  "a" '("agy aquí" . my/agy-here)
   "s" '("saltar a otra shell" . my/switch-shell)
   "w" (cons "web" my/web-map))
 
@@ -2076,7 +2135,7 @@ Claude Code dentro de Emacs, en una ventana a la derecha. Sabe qué fichero y qu
 (unless my/lite-p
   (use-package ghostel
     :ensure t
-    :commands (ghostel)
+    :commands (ghostel ghostel-create ghostel-exec)
     :init
     ;; Outside the package tree, so a package rebuild never pulls the module
     ;; out from under a running Emacs.
