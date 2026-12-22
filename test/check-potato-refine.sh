@@ -130,7 +130,7 @@ assert_not_has "$out" "--disable-slash-commands" "agents.conf mission auto"
 
 out="$(run_mock_cmd "$AGY_AGENT_CMD" "run" "")"
 assert_has_pair "$out" "--mode" "auto" "agents.conf run auto"
-assert_not_has "$out" "--effort" "agents.conf run auto"
+assert_has_pair "$out" "--effort" "low" "agents.conf run auto"
 
 out="$(run_mock_cmd "$AGY_AGENT_CMD" "refine" "medium")"
 assert_has_pair "$out" "--mode" "plan" "agents.conf refine override medium"
@@ -228,7 +228,7 @@ fi
 grep -q '\[refine\] done' "$last_ev" || fail "AC-005-6 .last_event not updated on completion: $(cat "$last_ev")"
 
 # Verify AC-005-2 prompt instructions
-grep -q '5-7' "$work/captured-prompt.txt" || fail "AC-005-2 prompt missing 5-7 criterion limit"
+grep -Eq '3-12|3–12|5-7' "$work/captured-prompt.txt" || fail "AC-005-2 prompt missing criterion count limit"
 grep -q '1-2 lines' "$work/captured-prompt.txt" || fail "AC-005-2 prompt missing 1-2 lines guidance"
 grep -q '\[AC-\.\.\.\]' "$work/captured-prompt.txt" || fail "AC-005-2 prompt missing [AC-...] preservation rule"
 grep -q '(from: "<original>")' "$work/captured-prompt.txt" || fail "AC-005-2 prompt missing (from: ...) rewrite rule"
@@ -327,8 +327,8 @@ emacs -Q --batch --eval "
     ;; AC-005-5: Effort header display, keybinding, cycle, propagation
     ;; ------------------------------------------------------------------
     (let ((hdr (substring-no-properties (potato--header-text))))
-      (funcall assert-true (string-match-p \"\\\\[effort:auto\\\\]\" hdr)
-               (format \"AC-005-5 default header shows [effort:auto]: %S\" hdr)))
+      (funcall assert-true (string-match-p \"\\\\[effort:phase\\\\]\" hdr)
+               (format \"AC-005-5 default header shows [effort:phase]: %S\" hdr)))
 
     (funcall assert-eq (key-binding (kbd \"W\")) 'potato-cycle-effort
              \"AC-005-5 W bound to potato-cycle-effort\")

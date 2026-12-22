@@ -281,7 +281,7 @@ Here is configurations without package needed.
                '("\\`\\*agy:"
                  (display-buffer-reuse-window display-buffer-in-direction)
                  (direction . right)
-                 (window-width . 90))))
+                 (window-width . 60))))
 
 (defun my/shell-here (&optional dir)
   "Abrir un terminal ghostel en DIR, o shell-mode en modo ligero."
@@ -2797,27 +2797,27 @@ resume command of the ticket's agent from profiles.conf."
 
 (defface potato-history-header
   '((((class color) (min-colors 88) (background dark))
-     :foreground "#729fcf" :background "#16202a" :weight bold)
+     :foreground "#729fcf" :weight bold)
     (((class color) (min-colors 88) (background light))
-     :foreground "#1a4b8c" :background "#e8f0fe" :weight bold)
+     :foreground "#1a4b8c" :weight bold)
     (t :inherit font-lock-keyword-face :weight bold))
   "Face for the collapsible closed/merged history section header row."
   :group 'potato)
 
 (defface potato-section-header
   '((((class color) (min-colors 88) (background dark))
-     :foreground "#d3d7cf" :background "#202428" :weight bold)
+     :foreground "#d3d7cf" :weight bold)
     (((class color) (min-colors 88) (background light))
-     :foreground "#1f2937" :background "#eef1f5" :weight bold)
+     :foreground "#1f2937" :weight bold)
     (t :inherit bold))
   "Face for active state-group section header rows in the dashboard."
   :group 'potato)
 
 (defface potato-section-rule
   '((((class color) (min-colors 88) (background dark))
-     :foreground "#555753" :background "#202428")
+     :foreground "#555753")
     (((class color) (min-colors 88) (background light))
-     :foreground "#9ca3af" :background "#eef1f5")
+     :foreground "#9ca3af")
     (t :inherit shadow))
   "Face for horizontal divider rules inside dashboard section headers."
   :group 'potato)
@@ -3368,7 +3368,9 @@ and `other' (remaining active states such as queued/resolved)."
                          ""
                        (propertize "[NOT ADOPTED: run potato-adopt-repo (A)]" 'face 'warning)))
          (repo (potato--format-repo-context))
-         (eff (propertize (format "[effort:%s]" (potato--display-effort))
+         (eff (propertize (format "[effort:%s]"
+                                  (let ((e (potato--display-effort)))
+                                    (if (equal e "auto") "phase" e)))
                           'face 'potato-header-meta))
          (active (potato--active-ops-badge potato--root))
          (warns (string-join
@@ -3681,9 +3683,26 @@ With prefix argument PROMPT, prompt with `potato-set-effort' instead."
                       potato--effort-levels)))
       (potato-set-effort next nil))))
 
+(defconst potato--format-wide
+  [("Type" 7 t) ("Phase" 14 t) ("Title" 44 t) ("Check" 20 nil) ("Next" 0 nil)]
+  "Five-column dashboard layout for wide windows.")
+
+(defconst potato--format-narrow
+  [("Type" 7 t) ("Phase" 12 t) ("Title" 0 t)]
+  "Three-column dashboard layout for narrow windows (split next to a chat).")
+
+(defcustom potato-narrow-width 100
+  "Below this window width the dashboard switches to the 3-column layout."
+  :type 'integer
+  :group 'potato)
+
 (defun potato--fit-row (row)
   "Truncate each cell of vector ROW to fit `tabulated-list-format'.
+In the narrow layout only the first columns of ROW are kept.
 Keeps text properties (faces); the last column is left untouched."
+  (let ((cols (length tabulated-list-format)))
+    (when (> (length row) cols)
+      (setq row (seq-into (seq-take row cols) 'vector))))
   (let ((n (length row)))
     (dotimes (i (1- n))
       (let* ((w (nth 1 (aref tabulated-list-format i)))
@@ -5854,20 +5873,41 @@ With prefix argument BROWSE, open the rules.d directory in dired instead."
 
 (define-derived-mode potato-mode tabulated-list-mode "Potato-Factory"
   "Major mode for the potato-phy software factory dashboard."
-  (setq tabulated-list-format
-        [("Type" 7 t)
-         ("Phase" 14 t)
-         ("Title" 44 t)
-         ("Check" 20 nil)
-         ("Next" 0 nil)])
+  (setq tabulated-list-format potato--format-wide)
   (setq-local tabulated-list-use-header-line nil)
   (setq tabulated-list-padding 2)
   (setq tabulated-list-sort-key nil)
   (hl-line-mode 1)
   (add-hook 'kill-buffer-hook #'potato--on-kill-buffer nil t)
   (add-hook 'window-buffer-change-functions #'potato--on-window-change)
+  (add-hook 'window-size-change-functions #'potato--on-window-resize)
   (add-hook 'post-command-hook #'potato--follow-post-command nil t)
   (tabulated-list-init-header))
+
+(defun potato--wanted-format (buf)
+  "Return the layout BUF needs for its narrowest visible window.
+Undisplayed buffers keep the wide layout."
+  (let ((wins (get-buffer-window-list buf nil t)))
+    (if (and wins (< (apply #'min (mapcar #'window-width wins)) potato-narrow-width))
+        potato--format-narrow
+      potato--format-wide)))
+
+(defun potato--apply-layout (buf)
+  "Switch dashboard BUF between wide and narrow layouts when needed."
+  (with-current-buffer buf
+    (let ((want (potato--wanted-format buf)))
+      (unless (eq want tabulated-list-format)
+        (setq tabulated-list-format want)
+        (tabulated-list-init-header)
+        (setq tabulated-list-entries (potato--entries-from-items potato--items))
+        (potato--print-keeping-position)))))
+
+(defun potato--on-window-resize (frame)
+  "Re-layout potato dashboards shown in FRAME after a size change."
+  (dolist (win (window-list frame 'no-minibuf))
+    (let ((buf (window-buffer win)))
+      (when (eq (buffer-local-value 'major-mode buf) 'potato-mode)
+        (potato--apply-layout buf)))))
 
 ;;;###autoload
 (defun potato-dashboard (&optional root)
