@@ -875,9 +875,38 @@ After testing these tools, I found them essential. As stated in their documentat
   :bind (("M-x" . counsel-M-x)
          ("C-x C-f" . counsel-find-file)
          ("C-h f" . counsel-describe-function)
-         ("C-h v" . counsel-describe-variable))
+         ("C-h v" . counsel-describe-variable)
+         ("C-c g" . counsel-rg))
   :config
   (setq counsel-find-file-ignore-regexp "\\.elc\\|\\.pyc"))
+
+(use-package winner
+  :ensure nil
+  :demand t
+  :config
+  (winner-mode 1))
+
+(use-package wgrep
+  :ensure t
+  :defer t
+  :commands (wgrep-change-to-wgrep-mode)
+  :custom
+  (wgrep-auto-save-buffer t)
+  (wgrep-enable-key "e"))
+
+(use-package project
+  :ensure nil
+  :defer t
+  :init
+  (when (executable-find "rg")
+    (setq xref-search-program 'ripgrep))
+  :custom
+  (project-switch-commands
+   '((project-find-file "Find file" ?f)
+     (project-find-regexp "Ripgrep" ?g)
+     (magit-status "Magit" ?m)
+     (my/shell-here "Terminal" ?t)
+     (potato-dashboard "Potato" ?P))))
 #+end_src
 ** Magit
 Magit is a complete text-based user interface to Git.
@@ -1059,15 +1088,25 @@ Magit is a complete text-based user interface to Git.
   (setq-local company-backends '(company-capf)))
 
 (unless my/lite-p
+  (use-package eglot
+    :ensure nil
+    :defer t
+    :commands (eglot eglot-ensure)
+    :hook ((c-mode . eglot-ensure)
+           (c++-mode . eglot-ensure)
+           (c-ts-mode . eglot-ensure)
+           (c++-ts-mode . eglot-ensure)
+           (python-mode . eglot-ensure)
+           (python-ts-mode . eglot-ensure))
+    :config
+    (setq eglot-autoshutdown t))
+
   (use-package lsp-mode
     :ensure t
     :init
     ;; Debe definirse antes de cargar lsp-mode; C-c l se reserva para counsel-locate.
     (setq lsp-keymap-prefix "C-c L")
-    :hook ((c-mode . lsp)
-           (c++-mode . lsp)
-           (python-mode . lsp)
-           (sh-mode . lsp)
+    :hook ((sh-mode . lsp)
            (lsp-completion-mode . my/lsp-mode-setup-completion))
     :config
     (setq lsp-enable-snippet t
