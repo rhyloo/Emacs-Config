@@ -2710,6 +2710,32 @@ resume command of the ticket's agent from profiles.conf."
   "Face for prominent warnings in the dashboard header."
   :group 'potato)
 
+(defcustom potato-quota-ttl 120
+  "Seconds to cache quota data fetched asynchronously from `factory usage --tsv'."
+  :type 'integer
+  :group 'potato)
+
+(defface potato-header-quota-ok
+  '((((class color) (min-colors 88) (background dark)) :foreground "#8ae234")
+    (((class color) (min-colors 88) (background light)) :foreground "#15803d")
+    (t :inherit success))
+  "Face for healthy remaining quota in the dashboard header."
+  :group 'potato)
+
+(defface potato-header-quota-warn
+  '((((class color) (min-colors 88) (background dark)) :foreground "#fce94f")
+    (((class color) (min-colors 88) (background light)) :foreground "#b45309")
+    (t :inherit warning))
+  "Face for moderate remaining quota in the dashboard header."
+  :group 'potato)
+
+(defface potato-header-quota-low
+  '((((class color) (min-colors 88) (background dark)) :foreground "#ef2929" :weight bold)
+    (((class color) (min-colors 88) (background light)) :foreground "#b91c1c" :weight bold)
+    (t :inherit error :weight bold))
+  "Face for low remaining quota in the dashboard header."
+  :group 'potato)
+
 (defface potato-header-active-op
   '((((class color) (min-colors 88) (background dark))
      :foreground "#000000" :background "#fce94f" :weight bold)
@@ -2870,6 +2896,15 @@ resume command of the ticket's agent from profiles.conf."
 
 (defvar-local potato--refresh-proc nil
   "Background refresh process of this dashboard, if one is in flight.")
+
+(defvar-local potato--quota-proc nil
+  "Dedicated background process for fetching quota, if one is in flight.")
+
+(defvar-local potato--quota nil
+  "Cached quota plist (:5h-pct :5h-reset :wk-pct :wk-reset), or nil.")
+
+(defvar-local potato--quota-fetched-at nil
+  "Float timestamp (`float-time') of the last completed quota fetch, or nil.")
 
 (defvar-local potato--last-raw nil
   "Raw output of the last refresh, to skip identical redraws.")
@@ -3364,6 +3399,138 @@ and `other' (remaining active states such as queued/resolved)."
         (and env (not (string-empty-p env)) env))
       "auto"))
 
+(defun potato--parse-iso8601-utc (iso)
+  "Parse an ISO-8601 UTC timestamp ISO into a float epoch time, or nil."
+  (when (and (stringp iso)
+             (string-match
+              "\\`\\([0-9]\\{4\\}\\)-\\([0-9]\\{2\\}\\)-\\([0-9]\\{2\\}\\)[T ]\\([0-9]\\{2\\}\\):\\([0-9]\\{2\\}\\):\\([0-9]\\{2\\}\\)\\(?:\\.[0-9]+\\)?Z\\'"
+              (string-trim iso)))
+    (let ((s (string-trim iso)))
+      (ignore-errors
+        (float-time
+         (encode-time
+          (list (string-to-number (match-string 6 s))
+                (string-to-number (match-string 5 s))
+                (string-to-number (match-string 4 s))
+                (string-to-number (match-string 3 s))
+                (string-to-number (match-string 2 s))
+                (string-to-number (match-string 1 s))
+                nil nil 0)))))))
+
+(defun potato--format-countdown (reset-iso &optional now)
+  "Format remaining time until RESET-ISO relative to NOW without subprocesses.
+Clamps past or zero deltas to \"0m\" and returns \"\" when RESET-ISO is invalid."
+  (let ((target (potato--parse-iso8601-utc reset-iso)))
+    (if (not target)
+        ""
+      (let* ((delta (max 0 (floor (- target (or now (float-time))))))
+             (mins (/ delta 60))
+             (hours (/ mins 60))
+             (days (/ hours 24)))
+        (cond
+         ((>= days 1) (format "%dd%dh" days (% hours 24)))
+         ((>= hours 1) (format "%dh%dm" hours (% mins 60)))
+         (t (format "%dm" mins)))))))
+
+(defun potato--parse-quota-tsv (raw)
+  "Parse a single TSV line from `factory usage --tsv' into a plist, or nil.
+Expected format: 5H_PCT\\t5H_RESET_ISO\\tWK_PCT\\tWK_RESET_ISO.
+Rejects malformed lines without throwing errors."
+  (when (stringp raw)
+    (let* ((line (string-trim raw))
+           (fields (and (not (string-empty-p line))
+                        (not (string-match-p "\n" line))
+                        (split-string line "\t"))))
+      (when (= (length fields) 4)
+        (let ((p5-str (string-trim (nth 0 fields)))
+              (r5-str (string-trim (nth 1 fields)))
+              (pw-str (string-trim (nth 2 fields)))
+              (rw-str (string-trim (nth 3 fields))))
+          (when (and (string-match-p "\\`[0-9]+\\'" p5-str)
+                     (string-match-p "\\`[0-9]+\\'" pw-str)
+                     (potato--parse-iso8601-utc r5-str)
+                     (potato--parse-iso8601-utc rw-str))
+            (list :5h-pct (max 0 (min 100 (string-to-number p5-str)))
+                  :5h-reset r5-str
+                  :wk-pct (max 0 (min 100 (string-to-number pw-str)))
+                  :wk-reset rw-str)))))))
+
+(defun potato--format-quota-badge (&optional now)
+  "Return a compact color-coded quota badge for the header, or \"\" if absent."
+  (if (not potato--quota)
+      ""
+    (let* ((p5 (plist-get potato--quota :5h-pct))
+           (r5 (plist-get potato--quota :5h-reset))
+           (pw (plist-get potato--quota :wk-pct))
+           (cd (potato--format-countdown r5 now))
+           (low (min p5 pw))
+           (face (cond
+                  ((< low 20) 'potato-header-quota-low)
+                  ((< low 50) 'potato-header-quota-warn)
+                  (t 'potato-header-quota-ok)))
+           (text (if (string-empty-p cd)
+                     (format "[5h:%d%% · wk:%d%%]" p5 pw)
+                   (format "[5h:%d%% %s · wk:%d%%]" p5 cd pw))))
+      (propertize text 'face face))))
+
+(defun potato--invalidate-quota (&optional buf)
+  "Invalidate cached quota timestamp in BUF (or current buffer)."
+  (let ((target (or buf (current-buffer))))
+    (when (buffer-live-p target)
+      (with-current-buffer target
+        (setq potato--quota-fetched-at nil)))))
+
+(defun potato--maybe-fetch-quota (buf &optional force)
+  "Asynchronously fetch quota for dashboard BUF when cache is expired or FORCE.
+Deduplicates concurrent fetches using `potato--quota-proc'."
+  (when (buffer-live-p buf)
+    (with-current-buffer buf
+      (let ((now (float-time)))
+        (cond
+         ((not potato--root) nil)
+         ((process-live-p potato--quota-proc) nil)
+         ((and (not force)
+               potato--quota-fetched-at
+               (< (- now potato--quota-fetched-at) potato-quota-ttl))
+          nil)
+         (t
+          (let* ((root potato--root)
+                 (cmd (potato--command (list "-C" root "usage" "--tsv")))
+                 (out (generate-new-buffer " *potato-quota*"))
+                 (process-environment (potato--process-environment)))
+            (setq potato--quota-proc
+                  (make-process
+                   :name "potato-quota"
+                   :buffer out
+                   :noquery t
+                   :connection-type 'pipe
+                   :command cmd
+                   :sentinel
+                   (lambda (proc _event)
+                     (when (memq (process-status proc) '(exit signal))
+                       (unwind-protect
+                           (when (buffer-live-p buf)
+                             (with-current-buffer buf
+                               (when (eq potato--quota-proc proc)
+                                 (setq potato--quota-proc nil))
+                               (setq potato--quota-fetched-at (float-time))
+                               (when (and (buffer-live-p out)
+                                          (zerop (process-exit-status proc)))
+                                 (let* ((raw (with-current-buffer out (buffer-string)))
+                                        (trimmed (string-trim raw)))
+                                   (cond
+                                    ((string-empty-p trimmed)
+                                     (setq potato--quota nil
+                                           potato--header-cache nil)
+                                     (force-mode-line-update))
+                                    (t
+                                     (when-let* ((parsed (potato--parse-quota-tsv trimmed)))
+                                       (setq potato--quota parsed
+                                             potato--header-cache nil)
+                                       (force-mode-line-update))))))))
+                         (when (buffer-live-p out)
+                           (kill-buffer out))))))))))))))
+
 (defun potato--render-header-text (width)
   "Compute the uncached dashboard header line string for window WIDTH."
   (let* ((max-w (max 10 (1- width)))
@@ -3376,6 +3543,7 @@ and `other' (remaining active states such as queued/resolved)."
                                   (let ((e (potato--display-effort)))
                                     (if (equal e "auto") "phase" e)))
                           'face 'potato-header-meta))
+         (quota (potato--format-quota-badge))
          (active (potato--active-ops-badge potato--root))
          (warns (string-join
                  (delq nil
@@ -3391,7 +3559,7 @@ and `other' (remaining active states such as queued/resolved)."
          (hint-full (propertize potato--key-hint 'face 'potato-key-hint))
          (hint-short (propertize potato--key-hint-compact 'face 'potato-key-hint))
          (core (string-join
-                (cl-remove-if #'string-empty-p (list adopt-warn repo eff active warns flt))
+                (cl-remove-if #'string-empty-p (list adopt-warn repo eff quota active warns flt))
                 " "))
          (with-counts (if (string-empty-p counts)
                           core
@@ -3409,6 +3577,9 @@ and `other' (remaining active states such as queued/resolved)."
   (potato--prune-dead-live-ops)
   (let* ((w (window-width))
          (eff (potato--display-effort))
+         (quota-key (and potato--quota
+                         (list potato--quota
+                               (potato--format-countdown (plist-get potato--quota :5h-reset)))))
          (cached potato--header-cache)
          (ckey (and cached (car cached))))
     (if (and ckey
@@ -3422,7 +3593,8 @@ and `other' (remaining active states such as queued/resolved)."
              (eq (aref ckey 7) potato--items)
              (eq (aref ckey 8) potato--live-ops)
              (equal (aref ckey 9) eff)
-             (eql (aref ckey 10) w))
+             (eql (aref ckey 10) w)
+             (equal (aref ckey 11) quota-key))
         (cdr cached)
       (let ((rendered (potato--render-header-text w))
             (new-key (vector potato--state-gen
@@ -3435,7 +3607,8 @@ and `other' (remaining active states such as queued/resolved)."
                              potato--items
                              potato--live-ops
                              eff
-                             w)))
+                             w
+                             quota-key)))
         (setq potato--header-cache (cons new-key rendered))
         rendered))))
 
@@ -4105,6 +4278,9 @@ or when no agent is configured."
   (when (process-live-p potato--refresh-proc)
     (delete-process potato--refresh-proc))
   (setq potato--refresh-proc nil)
+  (when (process-live-p potato--quota-proc)
+    (delete-process potato--quota-proc))
+  (setq potato--quota-proc nil)
   (when (timerp potato--follow-timer)
     (cancel-timer potato--follow-timer)
     (setq potato--follow-timer nil))
@@ -4201,6 +4377,14 @@ none) when exit status is 0."
                             (with-current-buffer proc-buf
                               (string-trim (buffer-string))))))
                  (potato--unregister-live-op proc)
+                 (when (and root tid)
+                   (let ((norm (potato--norm-root root)))
+                     (dolist (b (buffer-list))
+                       (when (and (buffer-live-p b)
+                                  (eq (buffer-local-value 'major-mode b) 'potato-mode)
+                                  (equal (potato--norm-root (buffer-local-value 'potato--root b)) norm))
+                         (potato--invalidate-quota b)
+                         (potato--maybe-fetch-quota b t)))))
                  (potato--refresh-if-live)
                  (potato--notify-done root tid op rc label out)
                  (when tid (potato--panel-update tid))
@@ -4858,7 +5042,11 @@ notification includes the resulting ticket state."
     (when cached-pdir (setq potato--pdir cached-pdir))
     (setq default-directory root)
     (let ((raw (potato--fetch-batch-sync root need-pdir)))
-      (potato--apply-refresh (current-buffer) raw))))
+      (potato--apply-refresh (current-buffer) raw))
+    (let ((manual (called-interactively-p 'any)))
+      (when manual
+        (potato--invalidate-quota (current-buffer)))
+      (potato--maybe-fetch-quota (current-buffer) manual))))
 
 (defun potato--goto-ticket (id)
   "Move point to the line of ticket ID; return non-nil if found."
@@ -7934,6 +8122,103 @@ cmd_set_agent() {
   fi
 }
 
+# factory usage [--tsv] [--agent X]
+# Emits 5h_pct<TAB>5h_reset_iso<TAB>wk_pct<TAB>wk_reset_iso for agy; empty stdout otherwise.
+cmd_usage() {
+  local agent=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --tsv) shift ;;
+      --agent|-a)
+        [[ $# -ge 2 ]] || return 0
+        agent="$2"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  load_repo_if_any
+  if [[ -z "$agent" ]]; then
+    local r
+    r="$(resolve_agent 2>/dev/null || true)"
+    agent="${r%%$'\t'*}"
+  fi
+  [[ "$agent" == "agy" ]] || return 0
+  command -v agy >/dev/null 2>&1 || return 0
+  local raw
+  raw="$(agy usage --json 2>/dev/null)" || return 0
+  [[ -n "$raw" ]] || return 0
+  printf '%s' "$raw" | python3 -c '
+import json, os, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+groups = data.get("command", {}).get("data", {}).get("groups")
+if not isinstance(groups, list) or not groups:
+    sys.exit(0)
+
+family = os.environ.get("POTATO_USAGE_FAMILY", "").strip().lower()
+if family not in ("gemini", "3p"):
+    family = "gemini"
+    settings_path = os.path.expanduser("~/.gemini/antigravity-cli/settings.json")
+    try:
+        with open(settings_path, "r", encoding="utf-8") as fh:
+            st = json.load(fh)
+        model_str = json.dumps(st).lower()
+        for kw in ("claude", "gpt", "opus", "sonnet"):
+            if kw in model_str:
+                family = "3p"
+                break
+    except Exception:
+        pass
+
+chosen = None
+for g in groups:
+    buckets = g.get("buckets") if isinstance(g, dict) else None
+    if isinstance(buckets, list) and any(
+        isinstance(b, dict) and str(b.get("id", "")).startswith(family + "-")
+        for b in buckets
+    ):
+        chosen = buckets
+        break
+if chosen is None:
+    first = groups[0]
+    chosen = first.get("buckets") if isinstance(first, dict) else None
+if not isinstance(chosen, list):
+    sys.exit(0)
+
+b5 = None
+bw = None
+for b in chosen:
+    if not isinstance(b, dict):
+        continue
+    w = b.get("window")
+    bid = str(b.get("id", ""))
+    if w == "5h" or bid.endswith("-5h"):
+        b5 = b
+    elif w == "weekly" or bid.endswith("-weekly"):
+        bw = b
+
+if not b5 or not bw:
+    sys.exit(0)
+
+try:
+    f5 = float(b5["remaining_fraction"])
+    fw = float(bw["remaining_fraction"])
+    r5 = str(b5["reset_time"]).strip()
+    rw = str(bw["reset_time"]).strip()
+except Exception:
+    sys.exit(0)
+
+if not r5 or not rw:
+    sys.exit(0)
+
+p5 = int(round(max(0.0, min(1.0, f5)) * 100))
+pw = int(round(max(0.0, min(1.0, fw)) * 100))
+sys.stdout.write(f"{p5}\t{r5}\t{pw}\t{rw}\n")
+' 2>/dev/null || true
+  return 0
+}
+
 # factory effort [--plain] [--phase <phase>] [--ticket <ticket>]
 cmd_effort() {
   local plain=0 phase="" ticket_ref="" ticket_file=""
@@ -10059,6 +10344,7 @@ main() {
     agent)        cmd_agent "$@" ;;
     set-agent)    cmd_set_agent "$@" ;;
     effort)       cmd_effort "$@" ;;
+    usage)        cmd_usage "$@" ;;
     set-effort)   cmd_set_effort "$@" ;;
     ticket-effort) cmd_ticket_effort "$@" ;;
     run)          cmd_run "$@" ;;
