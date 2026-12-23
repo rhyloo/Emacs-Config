@@ -5365,6 +5365,30 @@ Runs `factory setup' and opens `.git/potato/check.sh' for review/approval (G)."
     (message "%s" (car (split-string out "\n" t)))
     (potato--open-last-path out t)))
 
+(defun potato-toggle-fcov ()
+  "Toggle strict functional traceability (strict_fcov=on|off) for this repo."
+  (interactive)
+  (let* ((root (potato--resolve-root))
+         (out (string-trim (potato--call-sync root "fcov" "--toggle"))))
+    (message "%s" out)
+    (potato--refresh-if-live)))
+
+(defun potato-open-map (&optional regenerate)
+  "Open private .git/potato/map.md (1-page project map), or generate it.
+With prefix argument REGENERATE (C-u B), regenerate map.md with the agent."
+  (interactive "P")
+  (let* ((root (potato--resolve-root))
+         (map-file (expand-file-name "map.md" (potato--potato-dir root))))
+    (if (and (not regenerate) (file-exists-p map-file))
+        (potato--show-other (potato--file-buffer map-file) t)
+      (when (or regenerate
+                (y-or-n-p "No .git/potato/map.md yet. Generate 1-page project map now? "))
+        (let ((agent (potato--read-agent "Agent to generate project map" root)))
+          (potato--run-async root
+                             (format "map (%s)" agent)
+                             (list "map" "--agent" agent)
+                             (lambda (out) (potato--open-last-path out t))))))))
+
 (defun potato-open-ticket (&optional id)
   "Open the private ticket file for ID (or ticket at point).
 On the collapsible closed/merged history header row, toggles the section."
@@ -6028,6 +6052,7 @@ With prefix argument BROWSE, open the rules.d directory in dired instead."
     [["System & SDD"
       :pad-keys t
       ("E" "Open SYSTEM.md" potato-open-system-doc)
+      ("B" "Project map (map.md)" potato-open-map)
       ("S" "Spec Kit sub-menu" potato-spec-menu)
       ("L" "Learn from ticket" potato-learn-from-ticket)
       ("u" "Add repo rule" potato-add-rule)]
@@ -6048,7 +6073,8 @@ With prefix argument BROWSE, open the rules.d directory in dired instead."
       ("V" "Verify runtime" potato-verify-runtime)
       ("X" "Mutate ticket" potato-mutate-ticket)
       ("T" "Browse worktree" potato-browse-worktree)
-      ("y" "Toggle try mode" potato-toggle-try-required)]
+      ("y" "Toggle try mode" potato-toggle-try-required)
+      ("F" "Toggle strict FCov" potato-toggle-fcov)]
      ["Gate, GitHub & Repo"
       :pad-keys t
       ("e" "Open gate" potato-open-gate)
@@ -6150,6 +6176,8 @@ With prefix argument BROWSE, open the rules.d directory in dired instead."
     (define-key map (kbd "P") #'potato-promote-ticket)
     (define-key map (kbd "C") #'potato-close-ticket)
     (define-key map (kbd "E") #'potato-open-system-doc)
+    (define-key map (kbd "B") #'potato-open-map)
+    (define-key map (kbd "F") #'potato-toggle-fcov)
     (define-key map (kbd "L") #'potato-learn-from-ticket)
     (define-key map (kbd "H") #'potato-gh-import)
     (define-key map (kbd "Y") #'potato-pr-sync)
@@ -6512,6 +6540,7 @@ load_repo_config() {
   REPO_TEST_GLOBS="$(kv_get "$conf" test_globs "")"
   REPO_DIFF_COV_MIN="$(kv_get "$conf" diff_coverage_min "")"
   REPO_GUARDRAILS="$(kv_get "$conf" guardrails "on")"
+  REPO_STRICT_FCOV="$(kv_get "$conf" strict_fcov "off")"
   REPO_RUNTIME_CHECK="$(kv_get "$conf" runtime_check "auto")"
   REPO_MUTATION_CHECK="$(kv_get "$conf" mutation_check "off")"
   REPO_DELIVERY="$(kv_get "$conf" delivery "auto")"
@@ -6568,6 +6597,177 @@ for ln in lines:
     out.append(ln)
 p.write_text("\n".join(out) + "\n", encoding="utf-8")
 PYEOF
+}
+
+# Compute an immutable SHA-256 fingerprint of the repo's private gate, rules, and gate config.
+gate_integrity_hash() {
+  python3 - "$POTATO_DIR" <<'PYEOF'
+import hashlib, sys
+from pathlib import Path
+
+pdir = Path(sys.argv[1])
+h = hashlib.sha256()
+chk = pdir / "check.sh"
+if chk.is_file():
+    h.update(b"check.sh\0")
+    h.update(chk.read_bytes())
+rdir = pdir / "rules.d"
+if rdir.is_dir():
+    for f in sorted(rdir.iterdir()):
+        if f.is_file():
+            h.update(f"rules.d/{f.name}\0".encode())
+            h.update(f.read_bytes())
+cfg = pdir / "config"
+if cfg.is_file():
+    h.update(b"config\0")
+    for ln in cfg.read_text(encoding="utf-8", errors="replace").splitlines():
+        if ln.startswith(("check_cmd=", "guardrails=", "strict_fcov=")):
+            h.update((ln + "\n").encode())
+print(h.hexdigest())
+PYEOF
+}
+
+# Verify FIX tickets genuinely reproduce the bug: new/modified tests MUST fail on base_ref before the fix.
+verify_fix_fail_to_pass() {
+  local wt="$1" base_ref="$2" out_file="$3"
+  local test_files
+  test_files="$(git -C "$wt" status --porcelain | awk '{print $NF}' ; git -C "$wt" diff --name-only "$base_ref"...HEAD 2>/dev/null || true)"
+  local matched=() f
+  while IFS= read -r f; do
+    [[ -n "$f" && -f "$wt/$f" ]] || continue
+    case "$f" in
+      tests/*|test/*|*/tests/*|*/test/*|*_test.*|test_*.*|*.test.*|*.spec.*)
+        matched+=("$f") ;;
+    esac
+  done < <(printf '%s\n' "$test_files" | sort -u)
+
+  if [[ "${#matched[@]}" -eq 0 ]]; then
+    printf '[fix-verify] FAIL: FIX ticket modified no test files; add a fail-to-pass reproduction test.\n' > "$out_file"
+    return 1
+  fi
+
+  local tmp_wt
+  tmp_wt="$(mktemp -d "$PROMPT_DIR/.fix-verify.XXXXXX")"
+  if ! git -C "$REPO_ROOT" worktree add --detach -q "$tmp_wt" "$base_ref" >/dev/null 2>&1; then
+    rm -rf "$tmp_wt"
+    printf '[fix-verify] WARN: could not create temporary base worktree; skipping fail-to-pass check.\n' > "$out_file"
+    return 0
+  fi
+
+  local rc=0
+  for f in "${matched[@]}"; do
+    mkdir -p "$tmp_wt/$(dirname "$f")"
+    cp "$wt/$f" "$tmp_wt/$f"
+  done
+  (
+    cd "$tmp_wt"
+    export POTATO_DIR="$POTATO_DIR"
+    export POTATO_TARGET_DIR="$tmp_wt"
+    bash -c "$REPO_CHECK_CMD"
+  ) >/dev/null 2>&1 || rc=$?
+
+  git -C "$REPO_ROOT" worktree remove --force "$tmp_wt" >/dev/null 2>&1 || rm -rf "$tmp_wt"
+  git -C "$REPO_ROOT" worktree prune >/dev/null 2>&1 || true
+
+  if [[ "$rc" -eq 0 ]]; then
+    printf '[fix-verify] FAIL: reproduction test(s) (%s) PASSED on base commit %s without the fix (not fail-to-pass).\n' \
+      "${matched[*]}" "${base_ref:0:7}" > "$out_file"
+    return 1
+  fi
+  printf '[fix-verify] PASS: reproduction test(s) (%s) failed on base commit %s (exit %d) and passed with fix.\n' \
+    "${matched[*]}" "${base_ref:0:7}" "$rc" > "$out_file"
+  return 0
+}
+
+cmd_fcov() {
+  require_repo
+  local cur="${REPO_STRICT_FCOV:-off}"
+  local next="$cur"
+  case "${1:-}" in
+    --on|on) next="on" ;;
+    --off|off) next="off" ;;
+    --toggle|toggle)
+      if [[ "${cur,,}" == "on" ]]; then next="off"; else next="on"; fi ;;
+    "")
+      printf '%s\n' "$cur"
+      return 0 ;;
+    ,*) die "Usage: factory fcov [--on|--off|--toggle]" ;;
+  esac
+  kv_set "$CONFIG_FILE" strict_fcov "$next"
+  info "strict_fcov is now $next (in $CONFIG_FILE)"
+}
+
+cmd_map() {
+  require_repo
+  local agent=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --agent|-a) agent="$2"; shift 2 ;;
+      ,*) die "Usage: factory map [--agent X]" ;;
+    esac
+  done
+  [[ -n "$agent" ]] || agent="$(get_default_agent)"
+  local agent_cmd oneshot run_cmd renderer model effort prompt_file raw_log out_file
+  agent_cmd="$(get_agent_cmd "$agent")" || die "Unknown adapter in agents.conf: $agent"
+  oneshot="$(agent_profile "$agent" oneshot)"
+  if [[ -n "$oneshot" && "$oneshot" != "-" ]]; then
+    run_cmd="$oneshot"
+    renderer="plain"
+  else
+    run_cmd="$agent_cmd"
+    renderer="$(agent_profile "$agent" renderer)"
+  fi
+  model="$(get_default_model refine 1 "")"
+  effort="$(get_default_effort refine "")"
+  prompt_file="$PROMPT_DIR/project-map-${agent}.txt"
+  raw_log="$LOG_DIR/project-map.log"
+  out_file="$POTATO_DIR/map.md"
+
+  {
+    printf 'You are in READ-ONLY documentation mode. Do NOT edit any files.\n'
+    printf 'Write a crisp, 1-page project map in Markdown (max ~70 lines) with EXACTLY these three sections:\n\n'
+    printf '## 1. Run, Build & Test\nExact copy-paste commands to run, build, and verify this repo.\n\n'
+    printf '## 2. Architecture & Flow\nConcise data/control flow from inputs to outputs (clean structured block list or ASCII flow, no bloated prose).\n\n'
+    printf '## 3. Module Map\nCompact Markdown table mapping Responsibility -> File/Directory -> Key Entrypoints.\n\n'
+    if [[ -f "$CONFIG_FILE" ]]; then
+      printf '=== POTATO CONFIG ===\n'
+      cat "$CONFIG_FILE"
+      printf '\n'
+    fi
+    printf '=== REPOSITORY FILES ===\n'
+    git -C "$REPO_ROOT" ls-files | head -n 150
+    printf '\n'
+  } > "$prompt_file"
+
+  local rc=0
+  (
+    cd "$REPO_ROOT"
+    export PROMPT_FILE="$prompt_file"
+    export WORKTREE="$REPO_ROOT"
+    export MODE="refine"
+    export POTATO_EFFORT="$effort"
+    export POTATO_MODEL="$model"
+    export FACTORY_HOME="$FACTORY_HOME"
+    export POTATO_DIR="$POTATO_DIR"
+    bash -c "$run_cmd" < "$prompt_file"
+  ) > "$raw_log" 2>&1 || rc=$?
+
+  local body_file
+  body_file="$(mktemp "$PROMPT_DIR/.map-body.XXXXXX")"
+  agent_final_text "$raw_log" "$renderer" > "$body_file" 2>/dev/null || true
+  if [[ ! -s "$body_file" ]]; then
+    rm -f "$body_file"
+    die "factory map produced empty output (exit $rc). Inspect $raw_log"
+  fi
+  {
+    printf '# Project Map: %s\n\n' "$(basename "$REPO_ROOT")"
+    printf '_Generated %s (commit %s) — private in `.git/potato/map.md`._\n\n' \
+      "$(date -Iseconds)" "$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo none)"
+    cat "$body_file"
+  } > "$out_file"
+  rm -f "$body_file"
+  info "Updated project map -> $out_file"
+  printf '%s\n' "$out_file"
 }
 
 check_traceability() {
@@ -9297,7 +9497,11 @@ build_run_prompt() {
     fi
     printf '* Approved acceptance criteria\n%s\n' "$criteria_body"
     printf '\n=== FUNCTIONAL TRACEABILITY & VERIFICATION ===\n'
-    printf 'Every criterion ID (AC-...) above MUST be referenced in at least one automated test (in a test function name or comment inside your test files). Missing IDs fail the verification gate.\n'
+    if [[ "${REPO_STRICT_FCOV,,}" == "on" ]]; then
+      printf 'Every criterion ID (AC-...) above MUST be referenced in at least one automated test (in a test function name or comment inside your test files). Missing IDs fail the verification gate.\n'
+    else
+      printf 'Verify every criterion above with focused behavior tests (strict AC-ID tagging is off; do not add artificial stub tests just to match IDs).\n'
+    fi
     printf 'Prefer adding concise, focused tests to existing relevant test files rather than creating large new standalone test scripts for small tickets.\n'
     if grep -qsE 'hypothesis|fast-check|proptest' "$REPO_ROOT/pyproject.toml" "$REPO_ROOT/package.json" "$REPO_ROOT/web/package.json" "$REPO_ROOT/Cargo.toml" 2>/dev/null; then
       printf 'This repository supports property-based testing: include invariant property tests (e.g. @given / fc.property / proptest!) alongside unit tests for core logic.\n'
@@ -9445,8 +9649,9 @@ cmd_run() {
     local prompt_file="$PROMPT_DIR/${id}-attempt-${attempt}.txt"
     build_run_prompt "$ticket_file" "$attempt" "$last_gate_out" "$prompt_file" "$conflict_files"
 
-    local run_model
+    local run_model pre_gate_hash post_gate_hash
     run_model="$(get_default_model run "$attempt" "$ticket_file")"
+    pre_gate_hash="$(gate_integrity_hash)"
     printf '\n[%s] --- ATTEMPT %d/%d (agent=%s%s session=%s) ---\n' \
       "$(date -Iseconds)" "$attempt" "$max_retries" "$agent" "${run_model:+ model=$run_model}" "$session_id" >> "$log_file"
 
@@ -9468,6 +9673,15 @@ cmd_run() {
     ) | POTATO_RENDERER="$(agent_profile "$agent" renderer)" bash "$FACTORY_HOME/bin/render-stream.sh" "$raw_jsonl" "$log_file" "$last_event_file"
     agent_rc="${PIPESTATUS[0]}"
     set -e
+
+    post_gate_hash="$(gate_integrity_hash)"
+    if [[ "$pre_gate_hash" != "$post_gate_hash" ]]; then
+      printf '[gate-integrity] FAIL: agent modified private gate (check.sh, rules.d, or config) during run.\n' > "$last_gate_out"
+      cat "$last_gate_out" >> "$log_file"
+      printf 'gate integrity violation\n' > "$last_event_file"
+      attempt=$((attempt + 1))
+      continue
+    fi
 
     local remaining_conflicts
     remaining_conflicts="$(git -C "$worktree" diff --name-only --diff-filter=U 2>/dev/null || true)"
@@ -9551,6 +9765,20 @@ cmd_run() {
       rm -f "$mut_out"
     fi
 
+    if [[ "$gate_rc" -eq 0 && "${kind,,}" == "fix" ]]; then
+      local fix_out fix_base
+      fix_out="$(mktemp "$PROMPT_DIR/.fixver.XXXXXX")"
+      fix_base="$(git -C "$worktree" merge-base HEAD "$main_head" 2>/dev/null || printf '%s' "$main_head")"
+      if ! verify_fix_fail_to_pass "$worktree" "$fix_base" "$fix_out"; then
+        gate_rc=8
+        cat "$fix_out" >> "$log_file"
+        cat "$fix_out" >> "$last_gate_out"
+      else
+        cat "$fix_out" >> "$log_file"
+      fi
+      rm -f "$fix_out"
+    fi
+
     if [[ "$gate_rc" -eq 0 ]]; then
       local is_quick
       is_quick="$(get_org_header "$ticket_file" QUICK)"
@@ -9558,9 +9786,13 @@ cmd_run() {
         local trace_out
         trace_out="$(mktemp "$PROMPT_DIR/.trace.XXXXXX")"
         if ! check_traceability "$worktree" "$ticket_file" "$id" "$trace_out"; then
-          gate_rc=2
-          cat "$trace_out" >> "$log_file"
-          cat "$trace_out" >> "$last_gate_out"
+          if [[ "${REPO_STRICT_FCOV,,}" == "on" ]]; then
+            gate_rc=2
+            cat "$trace_out" >> "$log_file"
+            cat "$trace_out" >> "$last_gate_out"
+          else
+            printf '[traceability] info (strict_fcov=off): %s\n' "$(tail -n1 "$trace_out")" >> "$log_file"
+          fi
         else
           cat "$trace_out" >> "$log_file"
         fi
@@ -10711,6 +10943,8 @@ main() {
     promote)      cmd_promote "$@" ;;
     close)        cmd_close "$@" ;;
     system-init)  cmd_system_init "$@" ;;
+    fcov)         cmd_fcov "$@" ;;
+    map)          cmd_map "$@" ;;
     refine|draft) cmd_refine "$@" ;;
     approve)      cmd_approve "$@" ;;
     delete|rm)    cmd_delete "$@" ;;
