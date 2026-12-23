@@ -2488,6 +2488,7 @@ English =potato--key-hint= summary in the echo area.
 (declare-function ghostel-exec "ghostel" (buffer program &optional args identity))
 (declare-function notifications-notify "notifications" (&rest params))
 (declare-function dbus-ping "dbus" (bus service &optional timeout))
+(declare-function url-hexify-string "url-util" (string &optional allowed-chars))
 
 (defgroup potato nil
   "Emacs dashboard for the potato-phy local software factory."
@@ -2548,6 +2549,16 @@ first entry of agents.conf.  Switch it with `potato-set-agent'."
 When nil, `factory' resolves model_fast / model_strong per phase and attempt."
   :type '(choice (const :tag "Use factory routing" nil)
                  (string :tag "Model name"))
+  :group 'potato)
+
+(defcustom potato-bloques-dir "~/Documents/bloques"
+  "Directory where the local `bloques' Simulink-style system visualizer lives."
+  :type 'directory
+  :group 'potato)
+
+(defcustom potato-bloques-port 8770
+  "Localhost port used by the `bloques' visualizer server."
+  :type 'integer
   :group 'potato)
 
 (defcustom potato-effort nil
@@ -5373,6 +5384,39 @@ Runs `factory setup' and opens `.git/potato/check.sh' for review/approval (G)."
     (message "%s" out)
     (potato--refresh-if-live)))
 
+(defun potato--bloques-listening-p (port)
+  "Return non-nil if 127.0.0.1:PORT accepts TCP connections."
+  (let ((proc (ignore-errors
+                (open-network-stream "potato-bloques-probe" nil "127.0.0.1" port))))
+    (when proc
+      (delete-process proc)
+      t)))
+
+(defun potato-open-bloques ()
+  "Open the current repo in the local `bloques' Simulink visualizer.
+Starts `bloques/app/app.py --sin-navegador' in the background if not running."
+  (interactive)
+  (require 'url-util)
+  (let* ((root (directory-file-name (potato--resolve-root)))
+         (port potato-bloques-port)
+         (app-py (expand-file-name "app/app.py" potato-bloques-dir))
+         (url (format "http://127.0.0.1:%d/?repo=%s" port (url-hexify-string root))))
+    (unless (potato--bloques-listening-p port)
+      (unless (file-regular-p app-py)
+        (user-error "bloques app not found at %s (set `potato-bloques-dir')" app-py))
+      (make-process
+       :name "potato-bloques-server"
+       :buffer (get-buffer-create " *potato-bloques*")
+       :command (list "python3" app-py "--puerto" (number-to-string port) "--sin-navegador")
+       :noquery t
+       :connection-type 'pipe)
+      (let ((tries 0))
+        (while (and (< tries 15) (not (potato--bloques-listening-p port)))
+          (sleep-for 0.1)
+          (setq tries (1+ tries)))))
+    (browse-url url)
+    (message "potato: opened bloques for %s" (file-name-nondirectory root))))
+
 (defun potato-open-map (&optional regenerate)
   "Open private .git/potato/map.md (1-page project map), or generate it.
 With prefix argument REGENERATE (C-u B), regenerate map.md with the agent."
@@ -6053,6 +6097,7 @@ With prefix argument BROWSE, open the rules.d directory in dired instead."
       :pad-keys t
       ("E" "Open SYSTEM.md" potato-open-system-doc)
       ("B" "Project map (map.md)" potato-open-map)
+      ("K" "Open Bloques visualizer" potato-open-bloques)
       ("S" "Spec Kit sub-menu" potato-spec-menu)
       ("L" "Learn from ticket" potato-learn-from-ticket)
       ("u" "Add repo rule" potato-add-rule)]
@@ -6177,6 +6222,7 @@ With prefix argument BROWSE, open the rules.d directory in dired instead."
     (define-key map (kbd "C") #'potato-close-ticket)
     (define-key map (kbd "E") #'potato-open-system-doc)
     (define-key map (kbd "B") #'potato-open-map)
+    (define-key map (kbd "K") #'potato-open-bloques)
     (define-key map (kbd "F") #'potato-toggle-fcov)
     (define-key map (kbd "L") #'potato-learn-from-ticket)
     (define-key map (kbd "H") #'potato-gh-import)
@@ -10365,6 +10411,9 @@ cmd_merge() {
   printf 'merged (%s)\n' "${merge_commit:0:7}" > "$STATE_DIR/$id.last_event"
   write_state "$id" "$title" "merged" "$agent" "$attempts" "$max_retries" "$branch" "" "$review_agent" "$review_file" "$prev_sid" "$merge_commit"
   info "Merged $id ($merge_commit) cleanly and removed worktree."
+  if [[ -f "$POTATO_DIR/map.md" ]] && git -C "$REPO_ROOT" diff --name-status HEAD~1..HEAD 2>/dev/null | grep -Eq '^[ADR]'; then
+    info "Note: repo file structure changed — press C-u B (or 'factory map') to refresh .git/potato/map.md."
+  fi
 }
 
 
