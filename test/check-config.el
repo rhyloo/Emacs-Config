@@ -31,6 +31,7 @@
                                       project-switch-commands ",")))
             out)
       ;; AC-009-7: opening C/C++ or Python buffers must not load lsp-mode.
+      (require 'eglot)
       (let ((c-buf (with-current-buffer (get-buffer-create "*test-nav.c*")
                      (let ((eglot-server-programs nil)) (c-mode))
                      (current-buffer)))
